@@ -556,10 +556,7 @@ struct AssetDetailView: View {
                 }
 
                 if let report = cachedReport {
-                    Text(report.content)
-                        .font(.subheadline)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
+                    MarkdownReportView(markdown: report.content, baseFontSize: 14)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))

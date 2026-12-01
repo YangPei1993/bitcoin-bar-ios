@@ -970,11 +970,7 @@ struct PositionHistorySectionView: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
                     }
-                    Text(report.content)
-                        .font(.caption)
-                        .foregroundStyle(.primary.opacity(0.9))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    MarkdownReportView(markdown: report.content, baseFontSize: 13.5)
                 }
                 .padding(12)
                 .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
@@ -1157,4 +1153,332 @@ private func proPlainNumber(_ value: Double) -> String {
     if value >= 1000 { return String(format: "%.2f", value) }
     if value >= 1 { return String(format: "%.4f", value) }
     return String(format: "%.6f", value)
+}
+
+// MARK: - AI 分析报告富文本 Markdown 渲染组件
+
+/// 原生 SwiftUI 富文本 Markdown 渲染器（支持 H1~H4、行内加粗/斜体/代码/链接、有序无序列表、引用块、代码块、分隔线与 Markdown 表格）
+struct MarkdownReportView: View {
+    let markdown: String
+    var baseFontSize: CGFloat = 13.5
+
+    private enum Block: Identifiable {
+        case heading(id: Int, level: Int, text: String)
+        case paragraph(id: Int, text: String)
+        case bullet(id: Int, marker: String, text: String, indent: Int)
+        case quote(id: Int, text: String)
+        case codeBlock(id: Int, code: String)
+        case table(id: Int, headers: [String], rows: [[String]])
+        case divider(id: Int)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _),
+                 .paragraph(let id, _),
+                 .bullet(let id, _, _, _),
+                 .quote(let id, _),
+                 .codeBlock(let id, _),
+                 .table(let id, _, _),
+                 .divider(let id):
+                return id
+            }
+        }
+    }
+
+    private var blocks: [Block] { Self.parseBlocks(markdown) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks) { block in
+                switch block {
+                case .heading(_, let level, let text):
+                    HStack(alignment: .center, spacing: 6) {
+                        if level <= 2 {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(Color.orange)
+                                .frame(width: 3, height: baseFontSize + 2)
+                        }
+                        inlineText(text)
+                            .font(.system(size: headingSize(for: level), weight: .bold))
+                            .foregroundStyle(level <= 2 ? Color.orange : Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, level <= 2 ? 4 : 2)
+
+                case .paragraph(_, let text):
+                    inlineText(text)
+                        .font(.system(size: baseFontSize))
+                        .lineSpacing(3.5)
+                        .foregroundStyle(.primary.opacity(0.92))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                case .bullet(_, let marker, let text, let indent):
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(marker)
+                            .font(.system(size: baseFontSize, weight: .bold))
+                            .foregroundStyle(.orange)
+                        inlineText(text)
+                            .font(.system(size: baseFontSize))
+                            .lineSpacing(3)
+                            .foregroundStyle(.primary.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, CGFloat(indent) * 12)
+
+                case .quote(_, let text):
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(Color.orange.opacity(0.85))
+                            .frame(width: 3)
+                        inlineText(text)
+                            .font(.system(size: max(baseFontSize - 1, 11)))
+                            .lineSpacing(3)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+
+                case .codeBlock(_, let code):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code)
+                            .font(.system(size: max(baseFontSize - 1, 11), design: .monospaced))
+                            .foregroundStyle(.primary.opacity(0.9))
+                            .padding(10)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+
+                case .table(_, let headers, let rows):
+                    markdownTable(headers: headers, rows: rows)
+
+                case .divider:
+                    Divider()
+                        .padding(.vertical, 2)
+                }
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    private func headingSize(for level: Int) -> CGFloat {
+        switch level {
+        case 1: return baseFontSize + 3.5
+        case 2: return baseFontSize + 2
+        case 3: return baseFontSize + 1
+        default: return baseFontSize
+        }
+    }
+
+    private func inlineText(_ raw: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        if let attributed = try? AttributedString(markdown: raw, options: options) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
+
+    @ViewBuilder
+    private func markdownTable(headers: [String], rows: [[String]]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                        inlineText(header)
+                            .font(.system(size: max(baseFontSize - 1, 11), weight: .bold))
+                            .foregroundStyle(.orange)
+                            .frame(minWidth: 80, maxWidth: 160, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                    }
+                }
+                .background(Color.primary.opacity(0.07))
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    Divider()
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(0..<headers.count, id: \.self) { colIdx in
+                            let cell = colIdx < row.count ? row[colIdx] : ""
+                            inlineText(cell)
+                                .font(.system(size: max(baseFontSize - 1, 11)))
+                                .foregroundStyle(.primary.opacity(0.9))
+                                .frame(minWidth: 80, maxWidth: 160, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? Color.primary.opacity(0.03) : Color.clear)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+            )
+        }
+    }
+
+    private static func parseBlocks(_ raw: String) -> [Block] {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        var blocks: [Block] = []
+        var nextId = 0
+        var i = 0
+
+        func makeId() -> Int {
+            defer { nextId += 1 }
+            return nextId
+        }
+
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                i += 1
+                continue
+            }
+
+            // 1. 围栏代码块
+            if trimmed.hasPrefix("```") {
+                var codeLines: [String] = []
+                i += 1
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(lines[i])
+                    i += 1
+                }
+                if i < lines.count { i += 1 }
+                blocks.append(.codeBlock(id: makeId(), code: codeLines.joined(separator: "\n")))
+                continue
+            }
+
+            // 2. 分隔线 --- / *** / ___
+            if isDividerLine(trimmed) {
+                blocks.append(.divider(id: makeId()))
+                i += 1
+                continue
+            }
+
+            // 3. 标题 # ~ ######
+            if let (level, text) = parseHeading(trimmed) {
+                blocks.append(.heading(id: makeId(), level: level, text: text))
+                i += 1
+                continue
+            }
+
+            // 4. Markdown 表格
+            if trimmed.contains("|"), i + 1 < lines.count, isTableSeparator(lines[i + 1]) {
+                let headers = splitTableRow(trimmed)
+                i += 2
+                var rows: [[String]] = []
+                while i < lines.count {
+                    let rowTrimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                    if rowTrimmed.isEmpty || !rowTrimmed.contains("|") { break }
+                    rows.append(splitTableRow(rowTrimmed))
+                    i += 1
+                }
+                if !headers.isEmpty {
+                    blocks.append(.table(id: makeId(), headers: headers, rows: rows))
+                }
+                continue
+            }
+
+            // 5. 引用块 >
+            if trimmed.hasPrefix(">") {
+                var quoteLines: [String] = []
+                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+                    var q = lines[i].trimmingCharacters(in: .whitespaces)
+                    q.removeFirst()
+                    quoteLines.append(q.trimmingCharacters(in: .whitespaces))
+                    i += 1
+                }
+                blocks.append(.quote(id: makeId(), text: quoteLines.joined(separator: "\n")))
+                continue
+            }
+
+            // 6. 无序/有序列表
+            if let (marker, text, indent) = parseListItem(line) {
+                blocks.append(.bullet(id: makeId(), marker: marker, text: text, indent: indent))
+                i += 1
+                continue
+            }
+
+            // 7. 普通段落（合并相邻正文行）
+            var paraLines: [String] = [trimmed]
+            i += 1
+            while i < lines.count {
+                let next = lines[i]
+                let nt = next.trimmingCharacters(in: .whitespaces)
+                if nt.isEmpty ||
+                    nt.hasPrefix("#") ||
+                    nt.hasPrefix(">") ||
+                    nt.hasPrefix("```") ||
+                    isDividerLine(nt) ||
+                    parseListItem(next) != nil ||
+                    (nt.contains("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1])) {
+                    break
+                }
+                paraLines.append(nt)
+                i += 1
+            }
+            blocks.append(.paragraph(id: makeId(), text: paraLines.joined(separator: "\n")))
+        }
+        return blocks
+    }
+
+    private static func isDividerLine(_ s: String) -> Bool {
+        let stripped = s.replacingOccurrences(of: " ", with: "")
+        guard stripped.count >= 3 else { return false }
+        let chars = Set(stripped)
+        return chars.count == 1 && (chars.contains("-") || chars.contains("*") || chars.contains("_"))
+    }
+
+    private static func parseHeading(_ s: String) -> (Int, String)? {
+        var count = 0
+        for ch in s {
+            if ch == "#" { count += 1 } else { break }
+        }
+        guard count >= 1, count <= 6 else { return nil }
+        let rest = s.dropFirst(count)
+        guard rest.first == " " else { return nil }
+        let title = rest.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#")).trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? nil : (count, title)
+    }
+
+    private static func parseListItem(_ line: String) -> (String, String, Int)? {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        let indent = min(leadingSpaces / 2, 2)
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+            let content = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            return content.isEmpty ? nil : ("•", content, indent)
+        }
+        if let dotIdx = trimmed.firstIndex(where: { $0 == "." || $0 == ")" }) {
+            let prefix = trimmed[..<dotIdx]
+            let afterDot = trimmed.index(after: dotIdx)
+            if !prefix.isEmpty, prefix.allSatisfy(\.isNumber), afterDot < trimmed.endIndex, trimmed[afterDot] == " " {
+                let marker = String(trimmed[...dotIdx])
+                let content = String(trimmed[trimmed.index(after: afterDot)...]).trimmingCharacters(in: .whitespaces)
+                return content.isEmpty ? nil : (marker, content, indent)
+            }
+        }
+        return nil
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard t.contains("-") && t.contains("|") else { return false }
+        let allowed = CharacterSet(charactersIn: "|-: ")
+        return t.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        var t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("|") { t.removeFirst() }
+        if t.hasSuffix("|") { t.removeLast() }
+        return t.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
 }
