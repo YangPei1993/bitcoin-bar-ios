@@ -158,18 +158,33 @@ struct MarketListView: View {
                 syncPanelDemand()
             }
         }
+        .onChange(of: sortField) { _, _ in
+            syncPanelDemand()
+        }
+        .onChange(of: sortAscending) { _, _ in
+            syncPanelDemand()
+        }
         .onChange(of: watchlist.favoriteAssets) { _, _ in
             if selectedTab == .favorites { syncPanelDemand() }
+        }
+        .onChange(of: watchlist.customGroups) { _, groups in
+            if case .custom(let id) = selectedTab,
+               groups.contains(where: { $0.id == id }) == false {
+                selectedTab = .favorites
+            }
+            syncPanelDemand()
         }
         .task(id: searchText) {
             let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.isEmpty == false else {
                 await tickerStore.search("")
+                hub.setDemand([], for: "search")
                 return
             }
             try? await Task.sleep(for: .milliseconds(220))
             guard Task.isCancelled == false else { return }
             await tickerStore.search(trimmed)
+            hub.setDemand(Array(tickerStore.searchResults.prefix(30)), for: "search")
         }
         .alert("新建自定义分组", isPresented: $isShowingNewGroupAlert) {
             TextField("如：AI 概念、主流观察", text: $newGroupName)
@@ -537,7 +552,7 @@ struct MarketListView: View {
     }
 
     private func syncPanelDemand() {
-        hub.setDemand(Array(rawTabAssets.prefix(30)), for: "panel")
+        hub.setDemand(Array(displayedAssets.prefix(60)), for: "panel")
     }
 
     private func openQuickAlert(for asset: CryptoAsset) {

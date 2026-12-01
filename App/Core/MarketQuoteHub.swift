@@ -43,7 +43,7 @@ nonisolated struct PriceTickFlash: Equatable, Sendable {
 @MainActor
 @Observable
 final class MarketQuoteHub {
-    private static let maxSubscribedAssets = 60
+    private static let maxSubscribedAssets = 100
 
     private(set) var quotes: [String: CryptoQuote] = [:]
     private(set) var flashes: [String: PriceTickFlash] = [:]
@@ -56,6 +56,8 @@ final class MarketQuoteHub {
     @ObservationIgnored private var activeAssets: [CryptoAsset] = []
     @ObservationIgnored private var activeAssetIDs: [String] = []
     @ObservationIgnored private var pendingQuotes: [String: CryptoQuote] = [:]
+    /// 每个品种最近一次收到报价的本地时间，用于识别 WS 静默/掉队币种并定向补刷
+    @ObservationIgnored private var lastReceivedAt: [String: Date] = [:]
     @ObservationIgnored private var listeners: [(String, CryptoQuote) -> Void] = []
     @ObservationIgnored private var batchObservers: [(Set<String>) -> Void] = []
     @ObservationIgnored private var flashSequence = 0
@@ -141,7 +143,7 @@ final class MarketQuoteHub {
     // MARK: 订阅合并
 
     private func recomputeActiveAssets() {
-        let priorityOrder = ["live_activity", "detail", "alerts", "volatility", "panel"]
+        let priorityOrder = ["live_activity", "detail", "panel", "search", "alerts", "volatility"]
         var merged: [CryptoAsset] = []
         var seen = Set<String>()
 
@@ -254,6 +256,7 @@ final class MarketQuoteHub {
         if connectionState != .live {
             connectionState = .live
         }
+        lastReceivedAt[assetID] = Date()
         pendingQuotes[assetID] = quote
         for listener in listeners {
             listener(assetID, quote)
@@ -280,6 +283,7 @@ final class MarketQuoteHub {
 
     private func applyBatch(_ batch: [String: CryptoQuote], notifyListeners: Bool) {
         var latestDate = lastUpdatedAt
+        let now = Date()
         var updatedIDs = Set<String>()
         for (assetID, newQuote) in batch {
             guard isQuoteConsistent(newQuote, for: assetID) else { continue }
@@ -291,6 +295,7 @@ final class MarketQuoteHub {
                 )
             }
             quotes[assetID] = newQuote
+            lastReceivedAt[assetID] = now
             updatedIDs.insert(assetID)
             if let current = latestDate {
                 if newQuote.updatedAt > current { latestDate = newQuote.updatedAt }
@@ -331,10 +336,23 @@ final class MarketQuoteHub {
                 try? await Task.sleep(for: .seconds(8))
                 guard Task.isCancelled == false, let self else { return }
                 guard self.isNetworkAvailable,
-                      self.activeAssets.isEmpty == false,
-                      self.connectionState != .live else { continue }
+                      self.activeAssets.isEmpty == false else { continue }
 
-                let fetched = await self.service.fetchQuotes(for: self.activeAssets)
+                let targets: [CryptoAsset]
+                if self.connectionState != .live {
+                    targets = self.activeAssets
+                } else {
+                    let now = Date()
+                    targets = self.activeAssets.filter { asset in
+                        guard let received = self.lastReceivedAt[asset.id], self.quotes[asset.id] != nil else {
+                            return true
+                        }
+                        return now.timeIntervalSince(received) >= 15
+                    }
+                }
+
+                guard targets.isEmpty == false else { continue }
+                let fetched = await self.service.fetchQuotes(for: targets)
                 guard Task.isCancelled == false else { return }
                 if fetched.isEmpty == false {
                     self.applyBatch(fetched, notifyListeners: true)

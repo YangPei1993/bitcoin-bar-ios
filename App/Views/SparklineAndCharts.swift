@@ -67,6 +67,9 @@ struct DayRangeBar: View {
 // MARK: - iOS 触控交互式行情图表（K 线 / 分时 / MA7 & MA25 / 手指查价十字光标）
 
 struct InteractiveMarketChart: View {
+    /// 主图与成交量副图共用固定 Y 轴标签宽度，保证上下绘图区左右边界 100% 对齐
+    private static let yAxisLabelWidth: CGFloat = 56
+
     let klines: [KlinePoint]
     let interval: KlineInterval
     let isLoading: Bool
@@ -306,7 +309,10 @@ struct InteractiveMarketChart: View {
                         Text(MarketFormatter.price(price, includeSymbol: false))
                             .font(.system(size: 9.5, weight: .medium))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.secondary)
+                            .frame(width: Self.yAxisLabelWidth, alignment: .trailing)
                     }
                 }
             }
@@ -335,17 +341,50 @@ struct InteractiveMarketChart: View {
         .frame(height: 210)
     }
 
+    private var volumeDomain: ClosedRange<Double> {
+        let maxVol = visibleKlines.map(\.volume).max() ?? 0
+        return 0...max(maxVol * 1.15, 1)
+    }
+
     private var volumeSubChart: some View {
-        Chart(visibleKlines) { point in
-            BarMark(
-                x: .value("时间", point.openTime),
-                y: .value("量", point.volume),
-                width: .fixed(max(candleWidth - 0.8, 1.8))
-            )
-            .foregroundStyle(settings.candleColor(for: point).opacity(0.45))
+        let series = visibleKlines
+        let maxVol = volumeDomain.upperBound
+        return Chart {
+            // 与主图同样使用 RectangleMark + 相同 xDomain + 相同固定宽度，避免 BarMark 自动 X 轴边距导致错位
+            ForEach(series) { point in
+                RectangleMark(
+                    x: .value("时间", point.openTime),
+                    yStart: .value("底", 0),
+                    yEnd: .value("量", point.volume),
+                    width: .fixed(candleWidth)
+                )
+                .foregroundStyle(settings.candleColor(for: point).opacity(0.48))
+                .cornerRadius(0.6)
+            }
+
+            if let selectedPoint {
+                RuleMark(x: .value("选中时间", selectedPoint.openTime))
+                    .foregroundStyle(Color.primary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+            }
         }
         .chartXScale(domain: xDomain)
-        .chartYAxis(.hidden)
+        .chartYScale(domain: volumeDomain)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: [0, maxVol * 0.85]) { value in
+                AxisValueLabel {
+                    if let vol = value.as(Double.self) {
+                        Text(vol <= 0.000001 ? "VOL" : MarketFormatter.compactVolume(vol))
+                            .font(.system(size: 9, weight: .medium))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(.tertiary)
+                            .frame(width: Self.yAxisLabelWidth, alignment: .trailing)
+                    }
+                }
+            }
+        }
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { value in
                 AxisValueLabel {
@@ -357,7 +396,7 @@ struct InteractiveMarketChart: View {
                 }
             }
         }
-        .frame(height: 48)
+        .frame(height: 52)
     }
 
     private var loadingPlaceholder: some View {

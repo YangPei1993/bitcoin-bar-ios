@@ -837,15 +837,23 @@ nonisolated struct OKXMarketDataService: Sendable {
         for assets: [CryptoAsset],
         onUpdate: @escaping @Sendable (String, CryptoQuote) async -> Void
     ) async throws {
-        let subscription = OKXSubscription(args: assets.map { OKXSubscriptionArg(channel: "tickers", instId: $0.id) })
-        let payload = String(decoding: try JSONEncoder().encode(subscription), as: UTF8.self)
+        // 按每批 15 个拆分订阅消息，避免单帧 args 过多或个别已下架合约拖垮整批订阅
+        let batchSize = 15
+        var payloads: [String] = []
+        var offset = 0
+        while offset < assets.count {
+            let chunk = assets[offset..<min(offset + batchSize, assets.count)]
+            let subscription = OKXSubscription(args: chunk.map { OKXSubscriptionArg(channel: "tickers", instId: $0.id) })
+            payloads.append(String(decoding: try JSONEncoder().encode(subscription), as: UTF8.self))
+            offset += batchSize
+        }
         let validIDs = Set(assets.map(\.id))
         let activity = SocketActivity()
 
         do {
             try await runWebSocket(
                 url: Self.okxWebSocketURL,
-                initialMessages: [payload],
+                initialMessages: payloads,
                 pingMessage: { "ping" },
                 activity: activity
             ) { data in
