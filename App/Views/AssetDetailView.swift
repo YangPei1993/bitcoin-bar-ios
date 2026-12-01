@@ -15,6 +15,8 @@ struct AssetDetailView: View {
     let onShowToast: (String) -> Void
 
     @State private var quickOrderSide: TradeOrderSide?
+    @State private var closingPosition: AccountPositionItem?
+    @State private var tpslPosition: AccountPositionItem?
     @State private var isShowingAddAlert = false
     @State private var alertDirection: PriceAlertDirection = .above
     @State private var alertPriceInput = ""
@@ -30,11 +32,73 @@ struct AssetDetailView: View {
     private var assetAlerts: [PriceAlert] { alertStore.alerts(for: asset) }
     private var cachedReport: AIAnalysisReport? { aiCache.report(for: asset, interval: tickerStore.selectedInterval) }
 
+    private var chartOverlayLines: [ChartTradeOverlayLine] {
+        var lines: [ChartTradeOverlayLine] = []
+        for pos in tradingStore.positions(for: asset.id) {
+            if pos.entryPrice > 0 {
+                lines.append(ChartTradeOverlayLine(
+                    id: "entry-\(pos.id)",
+                    label: "开\(pos.side.label)均价",
+                    price: pos.entryPrice,
+                    color: pos.side == .long ? Color.accentColor : Color.purple,
+                    isDashed: false
+                ))
+            }
+            if let liq = pos.liquidationPrice, liq > 0 {
+                lines.append(ChartTradeOverlayLine(
+                    id: "liq-\(pos.id)",
+                    label: "预估强平",
+                    price: liq,
+                    color: .orange,
+                    isDashed: true
+                ))
+            }
+        }
+        for algo in tradingStore.algoOrders(for: asset.id) {
+            if let tp = algo.tpTriggerPx, tp > 0 {
+                lines.append(ChartTradeOverlayLine(
+                    id: "tp-\(algo.id)",
+                    label: "止盈",
+                    price: tp,
+                    color: MarketColors.green,
+                    isDashed: true
+                ))
+            }
+            if let sl = algo.slTriggerPx, sl > 0 {
+                lines.append(ChartTradeOverlayLine(
+                    id: "sl-\(algo.id)",
+                    label: "止损",
+                    price: sl,
+                    color: MarketColors.red,
+                    isDashed: true
+                ))
+            }
+        }
+        for ord in tradingStore.pendingOrders(for: asset.id) where ord.price > 0 {
+            lines.append(ChartTradeOverlayLine(
+                id: "ord-\(ord.id)",
+                label: "挂单\(ord.directionLabel)",
+                price: ord.price,
+                color: ord.isBuySide ? settings.upColor : settings.downColor,
+                isDashed: true
+            ))
+        }
+        return lines
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 priceOverviewCard
                 quickTradeBar
+                AssetPositionAndOrdersCard(
+                    asset: asset,
+                    tradingStore: tradingStore,
+                    settings: settings,
+                    onClosePosition: { closingPosition = $0 },
+                    onEditTPSL: { tpslPosition = $0 },
+                    onShowToast: onShowToast
+                )
                 chartCard
                 quickAlertCard
                 aiAnalysisCard
@@ -52,6 +116,21 @@ struct AssetDetailView: View {
                 onOpenTradingSettings: onOpenTradingSettings,
                 onOrderSucceeded: { msg in onShowToast(msg) }
             )
+        }
+        .sheet(item: $closingPosition) { pos in
+            ClosePositionSheet(position: pos, settings: settings, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
+        .sheet(item: $tpslPosition) { pos in
+            TPSLSheet(
+                position: pos,
+                existingAlgos: tradingStore.algoOrders(for: pos),
+                settings: settings,
+                tradingStore: tradingStore
+            ) { msg in
+                onShowToast(msg)
+            }
         }
         .navigationTitle(asset.pairLabel)
         .navigationBarTitleDisplayMode(.inline)
@@ -95,7 +174,12 @@ struct AssetDetailView: View {
                 }
             }
         }
-        .onAppear { tickerStore.activateDetail(for: asset) }
+        .onAppear {
+            tickerStore.activateDetail(for: asset)
+            if tradingStore.allEnabledOKXAccounts.isEmpty == false {
+                Task { await tradingStore.refreshOrders() }
+            }
+        }
         .onDisappear { tickerStore.deactivateDetail() }
     }
 
@@ -263,6 +347,7 @@ struct AssetDetailView: View {
                 isLoading: tickerStore.isLoadingKlines,
                 errorMessage: tickerStore.klineError,
                 settings: settings,
+                overlayLines: chartOverlayLines,
                 onRetry: { tickerStore.reloadKlines() }
             )
         }

@@ -64,6 +64,16 @@ struct DayRangeBar: View {
     }
 }
 
+// MARK: - K 线交易参考线（持仓均价 / 强平 / 止盈止损 / 限价挂单）
+
+struct ChartTradeOverlayLine: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let price: Double
+    let color: Color
+    let isDashed: Bool
+}
+
 // MARK: - iOS 触控交互式行情图表（K 线 / 分时 / MA7 & MA25 / 手指查价十字光标）
 
 struct InteractiveMarketChart: View {
@@ -75,10 +85,12 @@ struct InteractiveMarketChart: View {
     let isLoading: Bool
     let errorMessage: String?
     let settings: AppSettings
+    var overlayLines: [ChartTradeOverlayLine] = []
     let onRetry: () -> Void
 
     @State private var chartStyle: DetailChartStyle = .candle
     @State private var showMA = true
+    @State private var showOverlayLines = true
     @State private var visibleCount = 52
     @State private var selectedPoint: KlinePoint?
 
@@ -147,6 +159,26 @@ struct InteractiveMarketChart: View {
                             .fill(showMA ? Color.orange.opacity(0.18) : Color(.tertiarySystemFill))
                     )
                     .foregroundStyle(showMA ? Color.orange : Color.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if overlayLines.isEmpty == false {
+                Button {
+                    showOverlayLines.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                        Text("仓位线")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(showOverlayLines ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemFill))
+                    )
+                    .foregroundStyle(showOverlayLines ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -281,6 +313,27 @@ struct InteractiveMarketChart: View {
                 RuleMark(y: .value("最新价", last.close))
                     .foregroundStyle(Color.secondary.opacity(0.45))
                     .lineStyle(StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
+            }
+
+            if showOverlayLines {
+                ForEach(overlayLines.filter { yDomain.contains($0.price) }) { line in
+                    RuleMark(y: .value(line.label, line.price))
+                        .foregroundStyle(line.color.opacity(0.85))
+                        .lineStyle(
+                            line.isDashed
+                                ? StrokeStyle(lineWidth: 1.0, dash: [4, 3])
+                                : StrokeStyle(lineWidth: 1.1)
+                        )
+                        .annotation(position: .top, alignment: .leading, spacing: 2) {
+                            Text("\(line.label) \(MarketFormatter.price(line.price, includeSymbol: false))")
+                                .font(.system(size: 9, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(line.color.opacity(0.88), in: Capsule())
+                        }
+                }
             }
 
             if let selectedPoint {

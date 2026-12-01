@@ -246,6 +246,8 @@ nonisolated struct PlaceOrderRequest: Sendable {
     let leverage: Int
     /// 期望名义金额（USDT，对于合约=保证金*杠杆；对于现货=成交金额）
     let notionalUSD: Double
+    /// 可选直接指定下单数量（合约为张数，现货为卖出/限价基础币数；传值时优先使用该数量避免折算误差）
+    let overrideQuantity: Double?
     /// 限价单委托价（市价单可为 nil）
     let limitPrice: Double?
     /// 当前参考现价（用于估算张数与风控校验）
@@ -254,6 +256,34 @@ nonisolated struct PlaceOrderRequest: Sendable {
     let takeProfitPrice: Double?
     /// 可选附带止损触发价
     let stopLossPrice: Double?
+
+    init(
+        accountID: UUID,
+        asset: CryptoAsset,
+        side: TradeOrderSide,
+        orderType: TradeOrderType,
+        marginMode: TradeMarginMode,
+        leverage: Int,
+        notionalUSD: Double,
+        overrideQuantity: Double? = nil,
+        limitPrice: Double?,
+        referencePrice: Double,
+        takeProfitPrice: Double?,
+        stopLossPrice: Double?
+    ) {
+        self.accountID = accountID
+        self.asset = asset
+        self.side = side
+        self.orderType = orderType
+        self.marginMode = marginMode
+        self.leverage = leverage
+        self.notionalUSD = notionalUSD
+        self.overrideQuantity = overrideQuantity
+        self.limitPrice = limitPrice
+        self.referencePrice = referencePrice
+        self.takeProfitPrice = takeProfitPrice
+        self.stopLossPrice = stopLossPrice
+    }
 }
 
 /// 平仓请求参数
@@ -451,6 +481,27 @@ nonisolated struct OKXTradingService: Sendable {
         )
         let mode = resp.data.first?.posMode ?? "long_short_mode"
         return OKXPositionMode(rawValue: mode) ?? .longShort
+    }
+
+    func fetchCurrentLeverage(
+        instId: String,
+        marginMode: TradeMarginMode,
+        profile: ExchangeAccountProfile,
+        credentials: ExchangeCredentials
+    ) async throws -> Int? {
+        let path = "/api/v5/account/leverage-info?instId=\(instId)&mgnMode=\(marginMode.rawValue)"
+        let resp = try await okxGET(
+            OKXTradeEnvelope<OKXLeverageInfoItem>.self,
+            path: path,
+            profile: profile,
+            credentials: credentials
+        )
+        for item in resp.data {
+            if let leverStr = item.lever, let val = Double(leverStr), val >= 1 {
+                return Int(val.rounded())
+            }
+        }
+        return nil
     }
 
     func setLeverage(
@@ -1013,6 +1064,60 @@ final class OKXTradingStore {
             .reduce(0) { $0 + $1.available }
     }
 
+    /// 获取指定账户在交易账户中的某个基础币种可用余额（供现货按持仓比例卖出）
+    func availableBaseBalance(symbol: String, for accountID: UUID) -> Double {
+        let target = symbol.uppercased()
+        return portfolio.balances(accountID: accountID)
+            .filter { $0.bucket == .trading && $0.currency.uppercased() == target }
+            .reduce(0) { $0 + $1.available }
+    }
+
+    /// 查询某标的在当前所有启用账户下的持仓列表（用于 K 线图叠加参考线与内嵌操作条）
+    func positions(for assetID: String) -> [AccountPositionItem] {
+        portfolio.positions().filter { $0.marketAsset.id == assetID }
+    }
+
+    /// 查询某标的的普通限价委托
+    func pendingOrders(for assetID: String) -> [OKXPendingOrder] {
+        pendingOrders.filter { $0.instId == assetID }
+    }
+
+    /// 查询某标的的止盈止损策略委托
+    func algoOrders(for assetID: String) -> [OKXAlgoOrder] {
+        algoOrders.filter { $0.instId == assetID }
+    }
+
+    /// 精确匹配挂在某一条具体持仓上的有效止盈止损单
+    func algoOrders(for position: AccountPositionItem) -> [OKXAlgoOrder] {
+        let expectedCloseSide = position.side == .long ? "sell" : "buy"
+        return algoOrders.filter { algo in
+            guard algo.accountID == position.accountID,
+                  algo.instId == position.marketAsset.id else { return false }
+            if position.rawPosSide == "long" || position.rawPosSide == "short" {
+                return algo.posSide == position.rawPosSide
+            }
+            return algo.side == expectedCloseSide
+        }
+    }
+
+    /// 查询该合约在指定账户/仓位模式下的真实生效杠杆
+    func fetchCurrentLeverage(for asset: CryptoAsset, marginMode: TradeMarginMode, accountID: UUID) async -> Int? {
+        guard asset.instrumentKind != .spot,
+              let profile = portfolio.enabledAccounts.first(where: { $0.id == accountID && $0.exchange == .okx }) else {
+            return nil
+        }
+        let creds = portfolio.credentials(for: profile.id).trimmed
+        guard creds.apiKey.isEmpty == false, creds.secretKey.isEmpty == false, creds.passphrase.isEmpty == false else {
+            return nil
+        }
+        return try? await service.fetchCurrentLeverage(
+            instId: asset.id,
+            marginMode: marginMode,
+            profile: profile,
+            credentials: creds
+        )
+    }
+
     /// 获取合约/现货交易规格（带内存缓存）
     func instrumentSpec(for asset: CryptoAsset, accountID: UUID? = nil) async throws -> OKXInstrumentSpec {
         if let cached = specCache[asset.id] { return cached }
@@ -1098,7 +1203,14 @@ final class OKXTradingStore {
         let tgtCcy: String?
         let finalNotional: Double
 
-        if isSpot && req.orderType == .market && req.side == .buy {
+        if let explicitQty = req.overrideQuantity, explicitQty > 0 {
+            guard let aligned = spec.alignedSize(rawQuantity: explicitQty, allowMinFallback: false) else {
+                throw OKXTradeError.invalidInput("下单数量过小，低于交易所最小下单量 \(spec.minSz)。")
+            }
+            sizeStr = aligned.sizeString
+            tgtCcy = isSpot ? "base_ccy" : nil
+            finalNotional = aligned.numericSize * spec.unitNotionalUSD(referencePrice: refPrice)
+        } else if isSpot && req.orderType == .market && req.side == .buy {
             // 现货市价买单：直接按 USDT 金额下单
             sizeStr = String(format: "%.2f", req.notionalUSD)
             tgtCcy = "quote_ccy"
@@ -1214,7 +1326,8 @@ final class OKXTradingStore {
         await postTradeRefresh()
     }
 
-    func placeTPSL(_ req: PlaceTPSLRequest) async throws -> String {
+    /// 设置或原地替换某仓位的止盈止损（仅弹出一次生物识别，自动先撤旧单再挂新单）
+    func replaceTPSL(existingAlgos: [OKXAlgoOrder], request req: PlaceTPSLRequest) async throws -> String {
         let (profile, creds) = try validateAccountForTrade(accountID: req.position.accountID)
         let hasTP = (req.takeProfitPrice ?? 0) > 0
         let hasSL = (req.stopLossPrice ?? 0) > 0
@@ -1227,11 +1340,16 @@ final class OKXTradingStore {
         let slStr = hasSL ? spec.alignedPrice(req.stopLossPrice ?? 0) : nil
 
         let envTag = profile.isSimulated ? "模拟盘" : "实盘"
-        let reason = "确认在 OKX(\(envTag)) 为 \(req.position.displayPair) \(req.position.side.label)单设置止盈止损"
+        let actionWord = existingAlgos.isEmpty ? "设置" : "修改"
+        let reason = "确认在 OKX(\(envTag)) 为 \(req.position.displayPair) \(req.position.side.label)单\(actionWord)止盈止损"
         try await authorizeIfNeeded(reason: reason)
 
         isSubmitting = true
         defer { isSubmitting = false }
+
+        if existingAlgos.isEmpty == false {
+            try await service.cancelAlgoOrders(orders: existingAlgos, profile: profile, credentials: creds)
+        }
 
         let algoId = try await service.placePositionTPSL(
             position: req.position,
@@ -1243,6 +1361,20 @@ final class OKXTradingStore {
         )
         await postTradeRefresh()
         return algoId
+    }
+
+    func placeTPSL(_ req: PlaceTPSLRequest) async throws -> String {
+        try await replaceTPSL(existingAlgos: [], request: req)
+    }
+
+    func cancelAlgoOrdersForPosition(_ orders: [OKXAlgoOrder], pair: String) async throws {
+        guard let first = orders.first else { return }
+        let (profile, creds) = try validateAccountForTrade(accountID: first.accountID)
+        try await authorizeIfNeeded(reason: "确认撤销 \(pair) 当前全部 \(orders.count) 笔止盈止损单")
+        isSubmitting = true
+        defer { isSubmitting = false }
+        try await service.cancelAlgoOrders(orders: orders, profile: profile, credentials: creds)
+        await postTradeRefresh()
     }
 
     func cancelOrder(_ order: OKXPendingOrder) async throws {
@@ -1362,6 +1494,13 @@ nonisolated private struct OKXRawInstrument: Decodable {
 
 nonisolated private struct OKXAccountConfigItem: Decodable {
     let posMode: String?
+}
+
+nonisolated private struct OKXLeverageInfoItem: Decodable {
+    let instId: String?
+    let mgnMode: String?
+    let posSide: String?
+    let lever: String?
 }
 
 nonisolated private struct OKXOrderAck: Decodable {
