@@ -26,6 +26,7 @@ struct AssetDetailView: View {
     @State private var tpslPosition: AccountPositionItem?
     @State private var trailingStopPosition: AccountPositionItem?
     @State private var reversePositionTarget: AccountPositionItem?
+    @State private var adjustMarginPosition: AccountPositionItem?
     @State private var isShowingAddAlert = false
     @State private var alertDirection: PriceAlertDirection = .above
     @State private var alertPriceInput = ""
@@ -82,6 +83,15 @@ struct AssetDetailView: View {
                     isDashed: true
                 ))
             }
+            if let trig = algo.triggerPx, trig > 0 {
+                lines.append(ChartTradeOverlayLine(
+                    id: "trig-\(algo.id)",
+                    label: algo.directionLabel,
+                    price: trig,
+                    color: .orange,
+                    isDashed: true
+                ))
+            }
         }
         for ord in tradingStore.pendingOrders(for: asset.id) where ord.price > 0 {
             lines.append(ChartTradeOverlayLine(
@@ -108,6 +118,7 @@ struct AssetDetailView: View {
                     onEditTPSL: { tpslPosition = $0 },
                     onTrailingStop: { trailingStopPosition = $0 },
                     onReversePosition: { reversePositionTarget = $0 },
+                    onAdjustMargin: { adjustMarginPosition = $0 },
                     onShowToast: onShowToast
                 )
                 chartCard
@@ -160,6 +171,11 @@ struct AssetDetailView: View {
         }
         .sheet(item: $reversePositionTarget) { pos in
             ReversePositionSheet(position: pos, settings: settings, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
+        .sheet(item: $adjustMarginPosition) { pos in
+            AdjustMarginSheet(position: pos, tradingStore: tradingStore) { msg in
                 onShowToast(msg)
             }
         }

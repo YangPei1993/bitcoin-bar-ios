@@ -650,7 +650,201 @@ struct ReversePositionSheet: View {
     }
 }
 
-// MARK: - 5. 历史平仓战绩与 AI 复盘视图（供资产页「历史」子标签双端复用）
+// MARK: - 5. 逐仓保证金追加 / 减少弹窗（双端复用）
+
+struct AdjustMarginSheet: View {
+    let position: AccountPositionItem
+    @Bindable var tradingStore: OKXTradingStore
+    let onSucceeded: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isAdd = true
+    @State private var amountText = ""
+    @State private var isConfirming = false
+    @State private var errorMessage: String?
+
+    private var accountProfile: ExchangeAccountProfile? {
+        tradingStore.allEnabledOKXAccounts.first(where: { $0.id == position.accountID })
+    }
+
+    private var availableUSDT: Double {
+        tradingStore.availableUSDT(for: position.accountID)
+    }
+
+    private var parsedAmount: Double? {
+        Double(amountText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
+    }
+
+    /// 估算调整保证金后的新强平价（按增量 ΔMargin / 名义价值折算价格位移）
+    private var estimatedNewLiqPrice: Double? {
+        guard let oldLiq = position.liquidationPrice, oldLiq > 0,
+              let amt = parsedAmount, amt > 0,
+              position.notionalUSD > 0, position.entryPrice > 0 else { return nil }
+        let ratioShift = amt / position.notionalUSD
+        let signedShift = isAdd ? ratioShift : -ratioShift
+        let newLiq: Double
+        if position.side == .long {
+            newLiq = max(oldLiq - position.entryPrice * signedShift, 0)
+        } else {
+            newLiq = max(oldLiq + position.entryPrice * signedShift, 0)
+        }
+        return newLiq > 0 ? newLiq : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    proEnvBanner(isSimulated: accountProfile?.isSimulated ?? false, accountName: position.accountName)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(position.displayPair) · \(position.side.label)单 \(Int(position.leverage.rounded()))x 逐仓")
+                            .font(.subheadline.weight(.bold))
+                        HStack {
+                            Text("当前强平 \(position.liquidationPrice.map { MarketFormatter.price($0) } ?? "--")")
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Text("可用 \(MarketFormatter.price(availableUSDT))")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
+                        .monospacedDigit()
+                    }
+                    .padding(12)
+                    .background(proCardBackground, in: RoundedRectangle(cornerRadius: 12))
+
+                    if isConfirming == false {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Picker("操作类型", selection: $isAdd) {
+                                Text("追加保证金（降低强平风险）").tag(true)
+                                Text("减少保证金").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+
+                            proNumericField("输入调整金额 (USDT)", text: $amountText)
+
+                            HStack(spacing: 6) {
+                                ForEach([50.0, 100.0, 200.0, 500.0], id: \.self) { val in
+                                    Button("$\(Int(val))") {
+                                        amountText = String(format: "%.0f", val)
+                                    }
+                                    .font(.caption2.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            if let newLiq = estimatedNewLiqPrice {
+                                HStack {
+                                    Text("调整后估算强平价")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(MarketFormatter.price(newLiq))
+                                        .font(.subheadline.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(isAdd ? MarketColors.green : .orange)
+                                }
+                                .padding(9)
+                                .background((isAdd ? MarketColors.green : Color.orange).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .padding(12)
+                        .background(proCardBackground, in: RoundedRectangle(cornerRadius: 12))
+
+                        if let errorMessage { proErrorBanner(errorMessage) }
+
+                        Button {
+                            errorMessage = nil
+                            guard (parsedAmount ?? 0) > 0 else {
+                                errorMessage = "请输入大于 0 的保证金金额。"
+                                return
+                            }
+                            withAnimation(.easeInOut(duration: 0.16)) { isConfirming = true }
+                        } label: {
+                            Text("下一步：确认\(isAdd ? "追加" : "减少")保证金")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            proConfirmRow("目标仓位", "\(position.displayPair) · \(position.side.label)单（逐仓）")
+                            proConfirmRow("调整方向", isAdd ? "追加保证金" : "减少保证金", valueColor: isAdd ? MarketColors.green : .orange)
+                            proConfirmRow("调整金额", MarketFormatter.price(parsedAmount ?? 0))
+                            if let newLiq = estimatedNewLiqPrice {
+                                proConfirmRow("估算新强平价", MarketFormatter.price(newLiq), valueColor: .orange)
+                            }
+                        }
+                        .padding(14)
+                        .background(proCardBackground, in: RoundedRectangle(cornerRadius: 12))
+
+                        if let errorMessage { proErrorBanner(errorMessage) }
+
+                        Button {
+                            Task { await submitMargin() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if tradingStore.isSubmitting {
+                                    ProgressView().controlSize(.small)
+                                } else if tradingStore.config.requireBiometrics {
+                                    Image(systemName: "faceid")
+                                }
+                                Text(tradingStore.config.requireBiometrics
+                                     ? "通过 \(BiometricAuthorizer.capabilityLabel) 确认调整"
+                                     : "确认调整保证金")
+                                    .font(.headline)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(tradingStore.isSubmitting)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(isConfirming ? "二次确认保证金" : "逐仓保证金 · \(position.displayPair)")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isConfirming ? "返回" : "取消") {
+                        if isConfirming {
+                            withAnimation(.easeInOut(duration: 0.16)) { isConfirming = false }
+                        } else {
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 390, idealWidth: 420, minHeight: 410, idealHeight: 460)
+        #endif
+    }
+
+    private func submitMargin() async {
+        guard let amt = parsedAmount, amt > 0 else { return }
+        errorMessage = nil
+        do {
+            try await tradingStore.adjustIsolatedMargin(
+                AdjustMarginRequest(position: position, amountUSDT: amt, isAdd: isAdd)
+            )
+            onSucceeded("已\(isAdd ? "追加" : "减少") \(position.displayPair) 逐仓保证金 \(MarketFormatter.price(amt))")
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 6. 历史平仓战绩与 AI 复盘视图（供资产页「历史」子标签双端复用）
 
 struct PositionHistorySectionView: View {
     @Bindable var tradingStore: OKXTradingStore

@@ -4,6 +4,7 @@ import SwiftUI
 
 private enum ContractAmountMode: String, CaseIterable, Identifiable {
     case marginUSD
+    case riskBudget
     case notionalUSD
     case contracts
 
@@ -11,15 +12,17 @@ private enum ContractAmountMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .marginUSD: return "按保证金 (U)"
-        case .notionalUSD: return "按名义 (U)"
-        case .contracts: return "按张数"
+        case .marginUSD: return "保证金"
+        case .riskBudget: return "以损定仓"
+        case .notionalUSD: return "名义(U)"
+        case .contracts: return "张数"
         }
     }
 
     var placeholder: String {
         switch self {
         case .marginUSD: return "输入保证金 (USDT)"
+        case .riskBudget: return "输入本单最大愿亏金额 (USDT)"
         case .notionalUSD: return "输入名义下单价值 (USDT)"
         case .contracts: return "输入合约张数"
         }
@@ -44,6 +47,8 @@ struct QuickOrderSheet: View {
     @State private var leverage: Int = 10
     @State private var contractAmountMode: ContractAmountMode = .marginUSD
     @State private var limitPriceText: String = ""
+    @State private var triggerPriceText: String = ""
+    @State private var triggerPriceType: TriggerPriceType = .mark
     @State private var amountInputText: String = ""
     @State private var showTPSL = false
     @State private var tpPriceText: String = ""
@@ -111,7 +116,13 @@ struct QuickOrderSheet: View {
     }
 
     private var parsedLimitPrice: Double? {
-        Double(limitPriceText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
+        let trimmed = limitPriceText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : Double(trimmed)
+    }
+
+    private var parsedTriggerPrice: Double? {
+        let trimmed = triggerPriceText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : Double(trimmed)
     }
 
     private var parsedInputValue: Double? {
@@ -129,8 +140,54 @@ struct QuickOrderSheet: View {
     }
 
     private var effectivePrice: Double {
-        if orderType == .limit, let p = parsedLimitPrice, p > 0 { return p }
-        return referencePrice
+        switch orderType {
+        case .limit:
+            if let p = parsedLimitPrice, p > 0 { return p }
+            return referencePrice
+        case .trigger:
+            if let p = parsedLimitPrice, p > 0 { return p }
+            if let t = parsedTriggerPrice, t > 0 { return t }
+            return referencePrice
+        case .market:
+            return referencePrice
+        }
+    }
+
+    /// 止损距离比例（仅当止损价方向合理时返回正数，例如 0.025 表示 2.5%）
+    private var validStopLossDistanceRatio: Double? {
+        guard let sl = parsedSL, sl > 0, effectivePrice > 0 else { return nil }
+        if side == .buy {
+            guard sl < effectivePrice else { return nil }
+            return (effectivePrice - sl) / effectivePrice
+        } else {
+            guard sl > effectivePrice else { return nil }
+            return (sl - effectivePrice) / effectivePrice
+        }
+    }
+
+    /// 止盈距离比例（仅当止盈价方向合理时返回正数）
+    private var validTakeProfitDistanceRatio: Double? {
+        guard let tp = parsedTP, tp > 0, effectivePrice > 0 else { return nil }
+        if side == .buy {
+            guard tp > effectivePrice else { return nil }
+            return (tp - effectivePrice) / effectivePrice
+        } else {
+            guard tp < effectivePrice else { return nil }
+            return (effectivePrice - tp) / effectivePrice
+        }
+    }
+
+    /// 估算逐仓参考强平价（按 0.5% 近似维持保证金率，供下单前风险直觉参考）
+    private var estimatedLiquidationPrice: Double? {
+        guard isDerivative, effectivePrice > 0, leverage >= 1 else { return nil }
+        let mmr = 0.005
+        let factor = max((1.0 / Double(leverage)) - mmr, 0.002)
+        if side == .buy {
+            let liq = effectivePrice * (1.0 - factor)
+            return liq > 0 ? liq : nil
+        } else {
+            return effectivePrice * (1.0 + factor)
+        }
     }
 
     /// 统一解析当前用户输入为（名义价值、直接覆盖数量、展示摘要）
@@ -146,8 +203,7 @@ struct QuickOrderSheet: View {
         }
 
         if isDerivative == false {
-            // 现货买入：输入 USDT 金额
-            if orderType == .market {
+            if orderType == .market || (orderType == .trigger && parsedLimitPrice == nil) {
                 let estCoin = input / effectivePrice
                 return (input, nil, "约 \(MarketFormatter.price(estCoin, includeSymbol: false)) \(asset.symbol)", input)
             }
@@ -157,7 +213,6 @@ struct QuickOrderSheet: View {
             return (input, nil, "约 \(MarketFormatter.price(input / effectivePrice, includeSymbol: false)) \(asset.symbol)", input)
         }
 
-        // 合约：按保证金 / 按名义价值 / 按张数
         let lev = Double(max(leverage, 1))
         switch contractAmountMode {
         case .marginUSD:
@@ -166,6 +221,13 @@ struct QuickOrderSheet: View {
                 return (aligned.actualNotionalUSD, nil, "\(aligned.sizeString) 张", aligned.actualNotionalUSD / lev)
             }
             return (targetNotional, nil, "约 \(MarketFormatter.price(targetNotional / effectivePrice, includeSymbol: false)) \(asset.symbol)", input)
+        case .riskBudget:
+            guard let slRatio = validStopLossDistanceRatio, slRatio > 0.0005 else { return nil }
+            let targetNotional = input / slRatio
+            if let spec, let aligned = spec.alignedOrderSize(fromNotionalUSD: targetNotional, referencePrice: effectivePrice) {
+                return (aligned.actualNotionalUSD, nil, "\(aligned.sizeString) 张", aligned.actualNotionalUSD / lev)
+            }
+            return (targetNotional, nil, "约 \(MarketFormatter.price(targetNotional / effectivePrice, includeSymbol: false)) \(asset.symbol)", targetNotional / lev)
         case .notionalUSD:
             if let spec, let aligned = spec.alignedOrderSize(fromNotionalUSD: input, referencePrice: effectivePrice) {
                 return (aligned.actualNotionalUSD, nil, "\(aligned.sizeString) 张", aligned.actualNotionalUSD / lev)
@@ -243,8 +305,22 @@ struct QuickOrderSheet: View {
                 amountInputText = ""
             }
         }
-        .onChange(of: contractAmountMode) { _, _ in
+        .onChange(of: contractAmountMode) { _, newMode in
             amountInputText = ""
+            if newMode == .riskBudget {
+                showTPSL = true
+            }
+        }
+        .onChange(of: orderType) { _, newType in
+            if newType == .trigger {
+                if triggerPriceText.isEmpty && referencePrice > 0 {
+                    let defaultOffset = side == .buy ? 1.01 : 0.99
+                    triggerPriceText = spec?.alignedPrice(referencePrice * defaultOffset) ?? plainNumber(referencePrice * defaultOffset)
+                }
+                limitPriceText = ""
+            } else if newType == .limit && limitPriceText.isEmpty && referencePrice > 0 {
+                limitPriceText = spec?.alignedPrice(referencePrice) ?? plainNumber(referencePrice)
+            }
         }
     }
 
@@ -390,7 +466,52 @@ struct QuickOrderSheet: View {
 
                 // 委托价格 + 数量输入（支持合约三模式 / 现货按币数卖）
                 VStack(alignment: .leading, spacing: 10) {
-                    if orderType == .limit {
+                    if orderType == .trigger {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("突破触发价 (USDT)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                Spacer()
+                                if referencePrice > 0 {
+                                    Text("现价 \(MarketFormatter.price(referencePrice))")
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            numericTextField(side == .buy ? "价格突破此价追多/买入" : "价格跌破此价追空/卖出", text: $triggerPriceText)
+
+                            if referencePrice > 0 {
+                                HStack(spacing: 5) {
+                                    ForEach([(-0.02, "-2%"), (-0.01, "-1%"), (0.01, "+1%"), (0.02, "+2%")], id: \.1) { offset, label in
+                                        Button {
+                                            let target = referencePrice * (1 + offset)
+                                            triggerPriceText = spec?.alignedPrice(target) ?? plainNumber(target)
+                                        } label: {
+                                            Text(label)
+                                                .font(.caption2.weight(.semibold))
+                                                .monospacedDigit()
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 4)
+                                                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                                                .foregroundStyle(.orange)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+
+                            Picker("触发基准", selection: $triggerPriceType) {
+                                ForEach(TriggerPriceType.allCases) { item in
+                                    Text(item.label).tag(item)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            numericTextField("触发后委托价（留空则市价立即追单）", text: $limitPriceText)
+                        }
+                    } else if orderType == .limit {
                         HStack {
                             Text("委托价格 (USDT)")
                                 .font(.caption.weight(.medium))
@@ -468,41 +589,75 @@ struct QuickOrderSheet: View {
 
                     numericTextField(inputFieldPlaceholder, text: $amountInputText)
 
-                    // 快捷比例胶囊
-                    HStack(spacing: 6) {
-                        ForEach(quickPercentPresets, id: \.self) { pct in
-                            Button {
-                                applyQuickPercent(pct)
-                            } label: {
-                                Text("\(Int(pct * 100))%")
-                                    .font(.caption2.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 5)
-                                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                    // 快捷比例胶囊（以损定仓模式为固定最大愿亏 USDT 预算）
+                    if isDerivative && contractAmountMode == .riskBudget {
+                        HStack(spacing: 6) {
+                            ForEach([20.0, 50.0, 100.0, 200.0], id: \.self) { lossUSD in
+                                Button {
+                                    amountInputText = String(format: "%.0f", lossUSD)
+                                } label: {
+                                    Text("亏 $\(Int(lossUSD))")
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                                        .foregroundStyle(.orange)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(isSpotSellByBase ? (availableBaseCoin <= 0) : (availableUSDT <= 0))
+                        }
+
+                        if validStopLossDistanceRatio == nil {
+                            Text("请在下方填入合理的止损价（\(side == .buy ? "做多需低于开仓价" : "做空需高于开仓价")），系统将自动反推仓位。")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        } else if let slRatio = validStopLossDistanceRatio {
+                            Text("止损距离 \(String(format: "%.2f%%", slRatio * 100)) · 命中止损预计亏损 ≈ \(MarketFormatter.price(parsedInputValue ?? 0))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            ForEach(quickPercentPresets, id: \.self) { pct in
+                                Button {
+                                    applyQuickPercent(pct)
+                                } label: {
+                                    Text("\(Int(pct * 100))%")
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isSpotSellByBase ? (availableBaseCoin <= 0) : (availableUSDT <= 0))
+                            }
                         }
                     }
 
-                    // 实时换算摘要
+                    // 实时换算摘要 + 预估强平 & 盈亏比试算
                     if let est = resolvedOrderEstimate {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("委托数量：\(est.sizeText)（名义 ≈ \(MarketFormatter.price(est.notionalUSD))）")
-                                    .font(.caption2.weight(.medium))
-                                    .monospacedDigit()
-                                if isDerivative {
-                                    Text("预计占用保证金：≈ \(MarketFormatter.price(est.marginRequired))")
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("委托数量：\(est.sizeText)（名义 ≈ \(MarketFormatter.price(est.notionalUSD))）")
+                                        .font(.caption2.weight(.medium))
+                                        .monospacedDigit()
+                                    if isDerivative {
+                                        Text("预计占用保证金：≈ \(MarketFormatter.price(est.marginRequired))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if tradingStore.config.maxSingleOrderUSD > 0 {
+                                    Text("限额 \(MarketFormatter.price(tradingStore.config.maxSingleOrderUSD))")
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(est.notionalUSD > tradingStore.config.maxSingleOrderUSD ? MarketColors.red : .secondary)
                                 }
                             }
-                            Spacer()
-                            if tradingStore.config.maxSingleOrderUSD > 0 {
-                                Text("限额 \(MarketFormatter.price(tradingStore.config.maxSingleOrderUSD))")
-                                    .font(.caption2)
-                                    .foregroundStyle(est.notionalUSD > tradingStore.config.maxSingleOrderUSD ? MarketColors.red : .secondary)
+
+                            if isDerivative {
+                                riskMetricsStrip(notionalUSD: est.notionalUSD)
                             }
                         }
                         .padding(.top, 2)
@@ -511,11 +666,14 @@ struct QuickOrderSheet: View {
                 .padding(12)
                 .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
 
-                if isDerivative {
-                    DisclosureGroup("开仓附带止盈 / 止损（可选）", isExpanded: $showTPSL) {
+                if isDerivative && orderType != .trigger {
+                    DisclosureGroup(
+                        contractAmountMode == .riskBudget ? "止盈 / 止损（以损定仓必填止损价）" : "开仓附带止盈 / 止损（可选）",
+                        isExpanded: $showTPSL
+                    ) {
                         VStack(spacing: 8) {
-                            numericTextField("止盈触发价（标记价，可选）", text: $tpPriceText)
-                            numericTextField("止损触发价（标记价，可选）", text: $slPriceText)
+                            numericTextField(side == .buy ? "止盈触发价（高于开仓价，可选）" : "止盈触发价（低于开仓价，可选）", text: $tpPriceText)
+                            numericTextField(side == .buy ? "止损触发价（低于开仓价）" : "止损触发价（高于开仓价）", text: $slPriceText)
                         }
                         .padding(.top, 6)
                     }
@@ -571,6 +729,64 @@ struct QuickOrderSheet: View {
         isSpotSellByBase ? [0.25, 0.5, 0.75, 1.0] : [0.1, 0.25, 0.5, 0.8]
     }
 
+    @ViewBuilder
+    private func riskMetricsStrip(notionalUSD: Double) -> some View {
+        let estLoss = validStopLossDistanceRatio.map { notionalUSD * $0 }
+        let estGain = validTakeProfitDistanceRatio.map { notionalUSD * $0 }
+        let rr: Double? = {
+            guard let gain = estGain, let loss = estLoss, loss > 0 else { return nil }
+            return gain / loss
+        }()
+
+        HStack(spacing: 8) {
+            if let liq = estimatedLiquidationPrice {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("逐仓参考强平").font(.system(size: 9)).foregroundStyle(.tertiary)
+                    Text(MarketFormatter.price(liq))
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            if let estLoss {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("止损预计").font(.system(size: 9)).foregroundStyle(.tertiary)
+                    Text("-\(MarketFormatter.price(estLoss))")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(MarketColors.red)
+                }
+            }
+
+            if let estGain {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("止盈预计").font(.system(size: 9)).foregroundStyle(.tertiary)
+                    Text("+\(MarketFormatter.price(estGain))")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(MarketColors.green)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if let rr {
+                let rrColor: Color = rr >= 2.0 ? MarketColors.green : (rr >= 1.0 ? .orange : MarketColors.red)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("盈亏比 R:R").font(.system(size: 9)).foregroundStyle(.tertiary)
+                    Text(String(format: "1 : %.2f", rr))
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(rrColor)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func applyQuickPercent(_ pct: Double) {
         if isSpotSellByBase {
             let rawQty = availableBaseCoin * pct
@@ -593,6 +809,8 @@ struct QuickOrderSheet: View {
             let rawMargin = availableUSDT * pct
             let cappedMargin = maxNotional > 0 ? min(rawMargin, maxNotional / lev) : rawMargin
             if cappedMargin > 0 { amountInputText = String(format: "%.2f", cappedMargin) }
+        case .riskBudget:
+            break
         case .notionalUSD:
             let rawNotional = availableUSDT * pct * lev
             let capped = maxNotional > 0 ? min(rawNotional, maxNotional) : rawNotional
@@ -622,7 +840,14 @@ struct QuickOrderSheet: View {
                         side.label(for: asset.instrumentKind),
                         valueColor: side == .buy ? settings.upColor : settings.downColor
                     )
-                    confirmRow("委托方式", orderType == .market ? "市价最优成交" : "限价 \(MarketFormatter.price(parsedLimitPrice ?? 0))")
+                    confirmRow(
+                        "委托方式",
+                        orderType == .market
+                            ? "市价最优成交"
+                            : (orderType == .limit
+                               ? "限价 \(MarketFormatter.price(parsedLimitPrice ?? 0))"
+                               : "条件突破触发 \(MarketFormatter.price(parsedTriggerPrice ?? 0))（\(parsedLimitPrice.map { "限价 \(MarketFormatter.price($0))" } ?? "市价追单")）")
+                    )
                     if isDerivative {
                         confirmRow("保证金与杠杆", "\(marginMode.label) · \(leverage)x")
                     }
@@ -755,6 +980,10 @@ struct QuickOrderSheet: View {
             errorMessage = "限价单必须输入有效的委托价格。"
             return
         }
+        if orderType == .trigger && (parsedTriggerPrice ?? 0) <= 0 {
+            errorMessage = "条件突破单必须输入有效的触发价格。"
+            return
+        }
         if tradingStore.config.maxSingleOrderUSD > 0 && est.notionalUSD > tradingStore.config.maxSingleOrderUSD * 1.01 {
             errorMessage = "预估名义价值 \(MarketFormatter.price(est.notionalUSD)) 超出单笔安全上限 \(MarketFormatter.price(tradingStore.config.maxSingleOrderUSD))。"
             return
@@ -776,10 +1005,12 @@ struct QuickOrderSheet: View {
             leverage: leverage,
             notionalUSD: est.notionalUSD,
             overrideQuantity: est.overrideQty,
-            limitPrice: orderType == .limit ? parsedLimitPrice : nil,
+            limitPrice: (orderType == .limit || orderType == .trigger) ? parsedLimitPrice : nil,
+            triggerPrice: orderType == .trigger ? parsedTriggerPrice : nil,
+            triggerPriceType: triggerPriceType,
             referencePrice: referencePrice,
-            takeProfitPrice: showTPSL ? parsedTP : nil,
-            stopLossPrice: showTPSL ? parsedSL : nil
+            takeProfitPrice: (orderType != .trigger && showTPSL) ? parsedTP : nil,
+            stopLossPrice: (orderType != .trigger && showTPSL) ? parsedSL : nil
         )
         do {
             let ordId = try await tradingStore.placeOrder(req)
@@ -1332,6 +1563,7 @@ struct AssetPositionAndOrdersCard: View {
     let onEditTPSL: (AccountPositionItem) -> Void
     var onTrailingStop: ((AccountPositionItem) -> Void)? = nil
     var onReversePosition: ((AccountPositionItem) -> Void)? = nil
+    var onAdjustMargin: ((AccountPositionItem) -> Void)? = nil
     let onShowToast: (String) -> Void
 
     @State private var amendingOrder: OKXPendingOrder?
@@ -1435,6 +1667,19 @@ struct AssetPositionAndOrdersCard: View {
                                         Text("追踪止损")
                                             .font(.caption2.weight(.semibold))
                                             .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 4)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+
+                                if let onAdjustMargin, pos.rawMarginMode == "isolated" {
+                                    Button {
+                                        onAdjustMargin(pos)
+                                    } label: {
+                                        Text("补保证金")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
                                             .padding(.vertical, 4)
                                     }
                                     .buttonStyle(.bordered)
@@ -1728,6 +1973,12 @@ struct OpenOrdersSectionView: View {
                 }
 
                 HStack(spacing: 10) {
+                    if let trig = order.triggerPx {
+                        Text("触发价 \(MarketFormatter.price(trig))")
+                            .foregroundStyle(.orange)
+                        Text(order.orderPx.map { "限价 \(MarketFormatter.price($0))" } ?? "市价追单")
+                            .foregroundStyle(.secondary)
+                    }
                     if let cb = order.callbackRatio {
                         Text("追踪回调 \(String(format: "%.2f%%", cb * 100))")
                             .foregroundStyle(.purple)

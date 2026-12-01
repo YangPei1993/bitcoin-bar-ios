@@ -34,6 +34,7 @@ struct PortfolioView: View {
     @State private var tpslPosition: AccountPositionItem?
     @State private var trailingStopPosition: AccountPositionItem?
     @State private var reversePositionTarget: AccountPositionItem?
+    @State private var adjustMarginPosition: AccountPositionItem?
     @State private var isConfirmingPanicAll = false
 
     @State private var isShowingAddBalanceAlert = false
@@ -145,6 +146,11 @@ struct PortfolioView: View {
         }
         .sheet(item: $reversePositionTarget) { pos in
             ReversePositionSheet(position: pos, settings: settings, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
+        .sheet(item: $adjustMarginPosition) { pos in
+            AdjustMarginSheet(position: pos, tradingStore: tradingStore) { msg in
                 onShowToast(msg)
             }
         }
@@ -416,6 +422,9 @@ struct PortfolioView: View {
                         },
                         onReverse: {
                             reversePositionTarget = pos
+                        },
+                        onAdjustMargin: {
+                            adjustMarginPosition = pos
                         }
                     )
                 }
@@ -587,6 +596,7 @@ private struct PositionCardIOS: View {
     let onTPSL: () -> Void
     let onTrailingStop: () -> Void
     let onReverse: () -> Void
+    let onAdjustMargin: () -> Void
 
     var body: some View {
         let sideColor = position.side == .long ? settings.upColor : settings.downColor
@@ -676,6 +686,16 @@ private struct PositionCardIOS: View {
                             .padding(.vertical, 6)
                     }
                     .buttonStyle(.bordered)
+
+                    if position.rawMarginMode == "isolated" {
+                        Button(action: onAdjustMargin) {
+                            Text("补保证金")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.bordered)
+                    }
 
                     Button(action: onReverse) {
                         Text("反手")

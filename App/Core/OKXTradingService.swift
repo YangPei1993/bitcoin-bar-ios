@@ -86,6 +86,7 @@ nonisolated enum TradeOrderSide: String, CaseIterable, Identifiable, Sendable {
 nonisolated enum TradeOrderType: String, CaseIterable, Identifiable, Sendable {
     case market
     case limit
+    case trigger
 
     var id: String { rawValue }
 
@@ -93,6 +94,7 @@ nonisolated enum TradeOrderType: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .market: return "市价单"
         case .limit: return "限价单"
+        case .trigger: return "条件突破"
         }
     }
 }
@@ -248,8 +250,12 @@ nonisolated struct PlaceOrderRequest: Sendable {
     let notionalUSD: Double
     /// 可选直接指定下单数量（合约为张数，现货为卖出/限价基础币数；传值时优先使用该数量避免折算误差）
     let overrideQuantity: Double?
-    /// 限价单委托价（市价单可为 nil）
+    /// 限价单委托价（市价单或条件市价单可为 nil）
     let limitPrice: Double?
+    /// 条件突破单触发价（仅 orderType == .trigger 时生效）
+    let triggerPrice: Double?
+    /// 条件突破单触发基准价类型
+    let triggerPriceType: TriggerPriceType
     /// 当前参考现价（用于估算张数与风控校验）
     let referencePrice: Double
     /// 可选附带止盈触发价
@@ -267,6 +273,8 @@ nonisolated struct PlaceOrderRequest: Sendable {
         notionalUSD: Double,
         overrideQuantity: Double? = nil,
         limitPrice: Double?,
+        triggerPrice: Double? = nil,
+        triggerPriceType: TriggerPriceType = .mark,
         referencePrice: Double,
         takeProfitPrice: Double?,
         stopLossPrice: Double?
@@ -280,6 +288,8 @@ nonisolated struct PlaceOrderRequest: Sendable {
         self.notionalUSD = notionalUSD
         self.overrideQuantity = overrideQuantity
         self.limitPrice = limitPrice
+        self.triggerPrice = triggerPrice
+        self.triggerPriceType = triggerPriceType
         self.referencePrice = referencePrice
         self.takeProfitPrice = takeProfitPrice
         self.stopLossPrice = stopLossPrice
@@ -317,6 +327,14 @@ nonisolated struct TrailingStopRequest: Sendable {
     let callbackPercent: Double
     /// 可选激活价格（留空则立即开始追踪）
     let activePrice: Double?
+}
+
+/// 逐仓保证金追加 / 减少请求
+nonisolated struct AdjustMarginRequest: Sendable {
+    let position: AccountPositionItem
+    let amountUSDT: Double
+    /// true 表示追加保证金，false 表示减少保证金
+    let isAdd: Bool
 }
 
 /// 合约资金费率与结算时间
@@ -455,6 +473,10 @@ nonisolated struct OKXAlgoOrder: Identifiable, Equatable, Sendable {
     let callbackRatio: Double?
     /// 移动追踪止损激活价
     let activePx: Double?
+    /// 条件突破单触发价
+    let triggerPx: Double?
+    /// 条件突破单委托价（nil 表示市价触发）
+    let orderPx: Double?
     let createdAt: Date
 
     var displayPair: String {
@@ -467,7 +489,16 @@ nonisolated struct OKXAlgoOrder: Identifiable, Equatable, Sendable {
         ordType == "move_order_stop"
     }
 
+    var isTriggerOrder: Bool {
+        ordType == "trigger"
+    }
+
     var directionLabel: String {
+        if isTriggerOrder {
+            if posSide == "long" { return "条件开多" }
+            if posSide == "short" { return "条件开空" }
+            return side == "buy" ? "条件买入" : "条件卖出"
+        }
         if isTrailingStop {
             if posSide == "long" { return "平多追踪止损" }
             if posSide == "short" { return "平空追踪止损" }
@@ -923,7 +954,13 @@ nonisolated struct OKXTradingService: Sendable {
             profile: profile,
             credentials: credentials
         )
-        let combined = (await condTask?.data ?? []) + (await ocoTask?.data ?? []) + (await trailTask?.data ?? [])
+        async let triggerTask = try? okxGET(
+            OKXTradeEnvelope<OKXRawAlgoOrder>.self,
+            path: "/api/v5/trade/orders-algo-pending?ordType=trigger",
+            profile: profile,
+            credentials: credentials
+        )
+        let combined = (await condTask?.data ?? []) + (await ocoTask?.data ?? []) + (await trailTask?.data ?? []) + (await triggerTask?.data ?? [])
         var seen = Set<String>()
         var result: [OKXAlgoOrder] = []
         for raw in combined where seen.insert(raw.algoId).inserted {
@@ -932,6 +969,8 @@ nonisolated struct OKXTradingService: Sendable {
             let sl = Double(raw.slTriggerPx ?? "").flatMap { $0 > 0 ? $0 : nil }
             let cbRatio = Double(raw.callbackRatio ?? "").flatMap { $0 > 0 ? $0 : nil }
             let actPx = Double(raw.activePx ?? "").flatMap { $0 > 0 ? $0 : nil }
+            let trigPx = Double(raw.triggerPx ?? "").flatMap { $0 > 0 ? $0 : nil }
+            let ordPx = Double(raw.orderPx ?? "").flatMap { $0 > 0 ? $0 : nil }
             result.append(
                 OKXAlgoOrder(
                     id: "\(profile.id.uuidString)-algo-\(raw.algoId)",
@@ -951,11 +990,92 @@ nonisolated struct OKXTradingService: Sendable {
                     slTriggerPx: sl,
                     callbackRatio: cbRatio,
                     activePx: actPx,
+                    triggerPx: trigPx,
+                    orderPx: ordPx,
                     createdAt: Date(timeIntervalSince1970: tsMs / 1000)
                 )
             )
         }
         return result.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// 挂条件突破委托单（OKX trigger order）
+    func placeTriggerOrder(
+        instId: String,
+        tdMode: String,
+        side: String,
+        posSide: String?,
+        size: String,
+        triggerPx: String,
+        orderPx: String?,
+        triggerType: TriggerPriceType,
+        tgtCcy: String?,
+        profile: ExchangeAccountProfile,
+        credentials: ExchangeCredentials
+    ) async throws -> String {
+        let algoClOrdId = Self.makeClientOrderID(prefix: "bbtg")
+        var body: [String: Any] = [
+            "instId": instId,
+            "tdMode": tdMode,
+            "side": side,
+            "ordType": "trigger",
+            "sz": size,
+            "triggerPx": triggerPx,
+            "orderPx": (orderPx?.isEmpty == false) ? orderPx! : "-1",
+            "triggerPxType": triggerType.rawValue,
+            "algoClOrdId": algoClOrdId
+        ]
+        if let posSide, posSide.isEmpty == false {
+            body["posSide"] = posSide
+        }
+        if let tgtCcy, tgtCcy.isEmpty == false {
+            body["tgtCcy"] = tgtCcy
+        }
+        let resp = try await okxPOST(
+            OKXTradeEnvelope<OKXAlgoAck>.self,
+            path: "/api/v5/trade/order-algo",
+            body: body,
+            profile: profile,
+            credentials: credentials
+        )
+        if let first = resp.data.first {
+            if let sCode = first.sCode, sCode != "0" {
+                throw OKXTradeError.okxRejected(code: sCode, message: first.sMsg ?? "挂条件突破单失败")
+            }
+            return first.algoId ?? algoClOrdId
+        }
+        return algoClOrdId
+    }
+
+    /// 调整逐仓仓位保证金（追加 / 减少）
+    func adjustIsolatedMargin(
+        position: AccountPositionItem,
+        amountString: String,
+        isAdd: Bool,
+        profile: ExchangeAccountProfile,
+        credentials: ExchangeCredentials
+    ) async throws {
+        var body: [String: Any] = [
+            "instId": position.marketAsset.id,
+            "type": isAdd ? "add" : "reduce",
+            "amt": amountString,
+            "auto": false
+        ]
+        if position.rawPosSide == "long" || position.rawPosSide == "short" {
+            body["posSide"] = position.rawPosSide
+        } else {
+            body["posSide"] = "net"
+        }
+        let resp = try await okxPOST(
+            OKXTradeEnvelope<OKXGenericTradeAck>.self,
+            path: "/api/v5/account/position/margin-balance",
+            body: body,
+            profile: profile,
+            credentials: credentials
+        )
+        if let first = resp.data.first, let sCode = first.sCode, sCode != "0" {
+            throw OKXTradeError.okxRejected(code: sCode, message: first.sMsg ?? "调整逐仓保证金失败")
+        }
     }
 
     func amendOrder(
@@ -1570,16 +1690,24 @@ final class OKXTradingStore {
         if req.orderType == .limit && (req.limitPrice ?? 0) <= 0 {
             throw OKXTradeError.invalidInput("限价单必须输入大于 0 的委托价格。")
         }
+        if req.orderType == .trigger && (req.triggerPrice ?? 0) <= 0 {
+            throw OKXTradeError.invalidInput("条件突破单必须输入大于 0 的触发价格。")
+        }
 
         let spec = try await instrumentSpec(for: req.asset, accountID: profile.id)
-        let refPrice = (req.orderType == .limit ? (req.limitPrice ?? req.referencePrice) : req.referencePrice)
+        let refPrice: Double = switch req.orderType {
+        case .limit: (req.limitPrice ?? req.referencePrice)
+        case .trigger: (req.limitPrice ?? req.triggerPrice ?? req.referencePrice)
+        case .market: req.referencePrice
+        }
         guard refPrice > 0 else {
             throw OKXTradeError.invalidInput("尚未获取到有效参考价格，请稍后重试。")
         }
 
         let isSpot = !spec.isDerivative
         let tdMode = isSpot ? "cash" : req.marginMode.rawValue
-        let priceStr = req.orderType == .limit ? spec.alignedPrice(req.limitPrice ?? 0) : nil
+        let priceStr = req.limitPrice.flatMap { $0 > 0 ? spec.alignedPrice($0) : nil }
+        let triggerStr = req.orderType == .trigger ? req.triggerPrice.flatMap { $0 > 0 ? spec.alignedPrice($0) : nil } : nil
         let tpStr = req.takeProfitPrice.flatMap { $0 > 0 ? spec.alignedPrice($0) : nil }
         let slStr = req.stopLossPrice.flatMap { $0 > 0 ? spec.alignedPrice($0) : nil }
 
@@ -1594,7 +1722,7 @@ final class OKXTradingStore {
             sizeStr = aligned.sizeString
             tgtCcy = isSpot ? "base_ccy" : nil
             finalNotional = aligned.numericSize * spec.unitNotionalUSD(referencePrice: refPrice)
-        } else if isSpot && req.orderType == .market && req.side == .buy {
+        } else if isSpot && (req.orderType == .market || (req.orderType == .trigger && priceStr == nil)) && req.side == .buy {
             // 现货市价买单：直接按 USDT 金额下单
             sizeStr = String(format: "%.2f", req.notionalUSD)
             tgtCcy = "quote_ccy"
@@ -1614,7 +1742,7 @@ final class OKXTradingStore {
         }
 
         let envTag = profile.isSimulated ? "模拟盘" : "实盘"
-        let reason = "确认在 OKX(\(envTag)) \(req.side.label(for: req.asset.instrumentKind)) \(req.asset.pairLabel)，金额约 \(MarketFormatter.price(finalNotional))"
+        let reason = "确认在 OKX(\(envTag)) \(req.orderType == .trigger ? "条件突破" : "")\(req.side.label(for: req.asset.instrumentKind)) \(req.asset.pairLabel)，金额约 \(MarketFormatter.price(finalNotional))"
         try await authorizeIfNeeded(reason: reason)
 
         isSubmitting = true
@@ -1629,7 +1757,6 @@ final class OKXTradingStore {
                 posSide = "net"
             }
 
-            // 下单前同步杠杆（尽力设置，部分全仓同杠杆已生效无需阻断）
             if req.leverage > 0 {
                 let targetLev = min(req.leverage, max(Int(spec.maxLeverage.rounded(.down)), 1))
                 try? await service.setLeverage(
@@ -1643,21 +1770,38 @@ final class OKXTradingStore {
             }
         }
 
-        let ordId = try await service.placeOrder(
-            instId: req.asset.id,
-            tdMode: tdMode,
-            side: req.side.rawValue,
-            posSide: posSide,
-            ordType: req.orderType.rawValue,
-            size: sizeStr,
-            price: priceStr,
-            tgtCcy: tgtCcy,
-            reduceOnly: false,
-            takeProfitPx: tpStr,
-            stopLossPx: slStr,
-            profile: profile,
-            credentials: creds
-        )
+        let ordId: String
+        if req.orderType == .trigger, let triggerStr {
+            ordId = try await service.placeTriggerOrder(
+                instId: req.asset.id,
+                tdMode: tdMode,
+                side: req.side.rawValue,
+                posSide: posSide,
+                size: sizeStr,
+                triggerPx: triggerStr,
+                orderPx: priceStr,
+                triggerType: req.triggerPriceType,
+                tgtCcy: tgtCcy,
+                profile: profile,
+                credentials: creds
+            )
+        } else {
+            ordId = try await service.placeOrder(
+                instId: req.asset.id,
+                tdMode: tdMode,
+                side: req.side.rawValue,
+                posSide: posSide,
+                ordType: req.orderType.rawValue,
+                size: sizeStr,
+                price: req.orderType == .limit ? priceStr : nil,
+                tgtCcy: tgtCcy,
+                reduceOnly: false,
+                takeProfitPx: tpStr,
+                stopLossPx: slStr,
+                profile: profile,
+                credentials: creds
+            )
+        }
 
         await postTradeRefresh()
         return ordId
@@ -1852,6 +1996,35 @@ final class OKXTradingStore {
         )
         await postTradeRefresh()
         return algoId
+    }
+
+    /// 调整逐仓保证金（追加 / 减少，实时拉远或释放强平距离）
+    func adjustIsolatedMargin(_ req: AdjustMarginRequest) async throws {
+        let (profile, creds) = try validateAccountForTrade(accountID: req.position.accountID)
+        guard req.position.rawMarginMode == "isolated" else {
+            throw OKXTradeError.invalidInput("仅逐仓模式持仓支持手动追加/减少保证金（全仓模式自动共享交易账户余额）。")
+        }
+        guard req.amountUSDT > 0 else {
+            throw OKXTradeError.invalidInput("请输入大于 0 的保证金金额。")
+        }
+
+        let envTag = profile.isSimulated ? "模拟盘" : "实盘"
+        let actionWord = req.isAdd ? "追加" : "减少"
+        try await authorizeIfNeeded(
+            reason: "确认在 OKX(\(envTag)) 为 \(req.position.displayPair) 逐仓\(actionWord)保证金 \(MarketFormatter.price(req.amountUSDT))"
+        )
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        let amtStr = String(format: "%.2f", req.amountUSDT)
+        try await service.adjustIsolatedMargin(
+            position: req.position,
+            amountString: amtStr,
+            isAdd: req.isAdd,
+            profile: profile,
+            credentials: creds
+        )
+        await postTradeRefresh()
     }
 
     /// 一键市价反手（仅需一次生物识别：先全平当前方向，再等额市价开反向仓位）
@@ -2095,6 +2268,8 @@ nonisolated private struct OKXRawAlgoOrder: Decodable {
     let slTriggerPx: String?
     let callbackRatio: String?
     let activePx: String?
+    let triggerPx: String?
+    let orderPx: String?
     let cTime: String?
 }
 

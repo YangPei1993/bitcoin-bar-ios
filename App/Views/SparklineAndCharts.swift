@@ -17,6 +17,22 @@ nonisolated enum DetailChartStyle: String, CaseIterable, Identifiable, Sendable 
     }
 }
 
+nonisolated enum ChartSubIndicator: String, CaseIterable, Identifiable, Sendable {
+    case volume
+    case macd
+    case rsi
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .volume: return "VOL"
+        case .macd: return "MACD"
+        case .rsi: return "RSI"
+        }
+    }
+}
+
 // MARK: - 24h 价格区间进度条
 
 struct DayRangeBar: View {
@@ -89,6 +105,7 @@ struct InteractiveMarketChart: View {
     let onRetry: () -> Void
 
     @State private var chartStyle: DetailChartStyle = .candle
+    @State private var subIndicator: ChartSubIndicator = .volume
     @State private var showMA = true
     @State private var showEMA = false
     @State private var showBOLL = false
@@ -112,7 +129,8 @@ struct InteractiveMarketChart: View {
             } else {
                 VStack(spacing: 4) {
                     mainPriceChart
-                    volumeSubChart
+                    subIndicatorHeaderBar
+                    activeSubChart
                     if maxTrailingOffset > 0 {
                         historyScrubberBar
                     }
@@ -519,6 +537,225 @@ struct InteractiveMarketChart: View {
         .frame(height: 210)
     }
 
+    private var subIndicatorHeaderBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                ForEach(ChartSubIndicator.allCases) { item in
+                    let selected = subIndicator == item
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            subIndicator = item
+                        }
+                    } label: {
+                        Text(item.label)
+                            .font(.system(size: 10, weight: selected ? .bold : .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+                            )
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
+
+            Spacer()
+
+            subIndicatorLegendText
+        }
+        .padding(.top, 2)
+    }
+
+    @ViewBuilder
+    private var subIndicatorLegendText: some View {
+        let targetTime = selectedPoint?.openTime ?? visibleKlines.last?.openTime
+        switch subIndicator {
+        case .volume:
+            if let pt = selectedPoint ?? visibleKlines.last {
+                Text("VOL \(MarketFormatter.compactVolume(pt.volume))")
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        case .macd:
+            let macdSeries = macdPoints()
+            let cur = targetTime.flatMap { t in macdSeries.first(where: { $0.time == t }) } ?? macdSeries.last
+            if let cur {
+                HStack(spacing: 5) {
+                    Text("DIF \(compactIndicatorNumber(cur.dif))").foregroundStyle(.orange)
+                    Text("DEA \(compactIndicatorNumber(cur.dea))").foregroundStyle(.purple)
+                    Text("M \(compactIndicatorNumber(cur.hist))").foregroundStyle(cur.hist >= 0 ? settings.upColor : settings.downColor)
+                }
+                .font(.system(size: 9.5, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            }
+        case .rsi:
+            let r6 = rsiPoints(period: 6)
+            let r12 = rsiPoints(period: 12)
+            let r24 = rsiPoints(period: 24)
+            let v6 = (targetTime.flatMap { t in r6.first(where: { $0.time == t }) } ?? r6.last)?.value
+            let v12 = (targetTime.flatMap { t in r12.first(where: { $0.time == t }) } ?? r12.last)?.value
+            let v24 = (targetTime.flatMap { t in r24.first(where: { $0.time == t }) } ?? r24.last)?.value
+            HStack(spacing: 5) {
+                if let v6 { Text(String(format: "R6 %.1f", v6)).foregroundStyle(.orange) }
+                if let v12 { Text(String(format: "R12 %.1f", v12)).foregroundStyle(.cyan) }
+                if let v24 { Text(String(format: "R24 %.1f", v24)).foregroundStyle(.purple) }
+            }
+            .font(.system(size: 9.5, weight: .medium))
+            .monospacedDigit()
+        }
+    }
+
+    @ViewBuilder
+    private var activeSubChart: some View {
+        switch subIndicator {
+        case .volume:
+            volumeSubChart
+        case .macd:
+            macdSubChart
+        case .rsi:
+            rsiSubChart
+        }
+    }
+
+    private var macdSubChart: some View {
+        let series = macdPoints()
+        let maxAbs = max(
+            series.map { max(abs($0.dif), abs($0.dea), abs($0.hist)) }.max() ?? 1,
+            0.0000001
+        ) * 1.15
+        let domain = (-maxAbs)...maxAbs
+
+        return Chart {
+            RuleMark(y: .value("零轴", 0))
+                .foregroundStyle(.quaternary)
+                .lineStyle(StrokeStyle(lineWidth: 0.6))
+
+            ForEach(series) { pt in
+                RectangleMark(
+                    x: .value("时间", pt.time),
+                    yStart: .value("零", 0),
+                    yEnd: .value("柱", pt.hist),
+                    width: .fixed(max(candleWidth * 0.78, 1.5))
+                )
+                .foregroundStyle((pt.hist >= 0 ? settings.upColor : settings.downColor).opacity(0.55))
+
+                LineMark(x: .value("时间", pt.time), y: .value("DIF", pt.dif), series: .value("MACD", "DIF"))
+                    .foregroundStyle(Color.orange.opacity(0.9))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+
+                LineMark(x: .value("时间", pt.time), y: .value("DEA", pt.dea), series: .value("MACD", "DEA"))
+                    .foregroundStyle(Color.purple.opacity(0.85))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+            }
+
+            if let selectedPoint {
+                RuleMark(x: .value("选中时间", selectedPoint.openTime))
+                    .foregroundStyle(Color.primary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+            }
+        }
+        .chartXScale(domain: xDomain)
+        .chartYScale(domain: domain)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: [-maxAbs * 0.75, 0, maxAbs * 0.75]) { value in
+                AxisValueLabel {
+                    if let v = value.as(Double.self) {
+                        Text(abs(v) < 0.0000001 ? "0" : compactIndicatorNumber(v))
+                            .font(.system(size: 9, weight: .medium))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(.tertiary)
+                            .frame(width: Self.yAxisLabelWidth, alignment: .trailing)
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                AxisValueLabel {
+                    if let date = value.as(Date.self) {
+                        Text(MarketFormatter.chartTimestamp(date, interval: interval))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+        .frame(height: 58)
+    }
+
+    private var rsiSubChart: some View {
+        let r6 = rsiPoints(period: 6)
+        let r12 = rsiPoints(period: 12)
+        let r24 = rsiPoints(period: 24)
+
+        return Chart {
+            RuleMark(y: .value("超买", 70))
+                .foregroundStyle(MarketColors.red.opacity(0.35))
+                .lineStyle(StrokeStyle(lineWidth: 0.7, dash: [2, 2]))
+            RuleMark(y: .value("超卖", 30))
+                .foregroundStyle(MarketColors.green.opacity(0.35))
+                .lineStyle(StrokeStyle(lineWidth: 0.7, dash: [2, 2]))
+
+            ForEach(r6) { pt in
+                LineMark(x: .value("时间", pt.time), y: .value("RSI6", pt.value), series: .value("RSI", "RSI6"))
+                    .foregroundStyle(Color.orange.opacity(0.9))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+            }
+            ForEach(r12) { pt in
+                LineMark(x: .value("时间", pt.time), y: .value("RSI12", pt.value), series: .value("RSI", "RSI12"))
+                    .foregroundStyle(Color.cyan.opacity(0.9))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+            }
+            ForEach(r24) { pt in
+                LineMark(x: .value("时间", pt.time), y: .value("RSI24", pt.value), series: .value("RSI", "RSI24"))
+                    .foregroundStyle(Color.purple.opacity(0.85))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1))
+            }
+
+            if let selectedPoint {
+                RuleMark(x: .value("选中时间", selectedPoint.openTime))
+                    .foregroundStyle(Color.primary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+            }
+        }
+        .chartXScale(domain: xDomain)
+        .chartYScale(domain: 0...100)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: [30, 70]) { value in
+                AxisValueLabel {
+                    if let v = value.as(Double.self) {
+                        Text("\(Int(v))")
+                            .font(.system(size: 9, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .frame(width: Self.yAxisLabelWidth, alignment: .trailing)
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                AxisValueLabel {
+                    if let date = value.as(Date.self) {
+                        Text(MarketFormatter.chartTimestamp(date, interval: interval))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+        .frame(height: 58)
+    }
+
     private var volumeDomain: ClosedRange<Double> {
         let maxVol = visibleKlines.map(\.volume).max() ?? 0
         return 0...max(maxVol * 1.15, 1)
@@ -742,6 +979,85 @@ struct InteractiveMarketChart: View {
             ))
         }
         return points
+    }
+
+    private struct MACDPoint: Identifiable {
+        let time: Date
+        let dif: Double
+        let dea: Double
+        let hist: Double
+        var id: Date { time }
+    }
+
+    private func macdPoints(fast: Int = 12, slow: Int = 26, signal: Int = 9) -> [MACDPoint] {
+        guard klines.count >= slow else { return [] }
+        let range = visibleRange
+        let fastAlpha = 2.0 / Double(fast + 1)
+        let slowAlpha = 2.0 / Double(slow + 1)
+        let sigAlpha = 2.0 / Double(signal + 1)
+
+        var emaFast = klines[0].close
+        var emaSlow = klines[0].close
+        var dea = 0.0
+        var points: [MACDPoint] = []
+
+        for idx in 0..<klines.count {
+            let close = klines[idx].close
+            if idx > 0 {
+                emaFast = fastAlpha * close + (1 - fastAlpha) * emaFast
+                emaSlow = slowAlpha * close + (1 - slowAlpha) * emaSlow
+            }
+            let dif = emaFast - emaSlow
+            dea = idx == 0 ? dif : (sigAlpha * dif + (1 - sigAlpha) * dea)
+            let hist = (dif - dea) * 2.0
+            if idx >= slow - 1 && range.contains(idx) {
+                points.append(MACDPoint(time: klines[idx].openTime, dif: dif, dea: dea, hist: hist))
+            }
+        }
+        return points
+    }
+
+    private func rsiPoints(period: Int) -> [MAPoint] {
+        guard klines.count > period else { return [] }
+        let range = visibleRange
+        var avgGain = 0.0
+        var avgLoss = 0.0
+        var points: [MAPoint] = []
+
+        for idx in 1..<klines.count {
+            let delta = klines[idx].close - klines[idx - 1].close
+            let gain = max(delta, 0)
+            let loss = max(-delta, 0)
+
+            if idx <= period {
+                avgGain += gain
+                avgLoss += loss
+                if idx == period {
+                    avgGain /= Double(period)
+                    avgLoss /= Double(period)
+                    let rsi = avgLoss == 0 ? 100.0 : (100.0 - 100.0 / (1.0 + avgGain / avgLoss))
+                    if range.contains(idx) {
+                        points.append(MAPoint(time: klines[idx].openTime, value: rsi))
+                    }
+                }
+            } else {
+                avgGain = (avgGain * Double(period - 1) + gain) / Double(period)
+                avgLoss = (avgLoss * Double(period - 1) + loss) / Double(period)
+                let rsi = avgLoss == 0 ? 100.0 : (100.0 - 100.0 / (1.0 + avgGain / avgLoss))
+                if range.contains(idx) {
+                    points.append(MAPoint(time: klines[idx].openTime, value: rsi))
+                }
+            }
+        }
+        return points
+    }
+
+    private func compactIndicatorNumber(_ value: Double) -> String {
+        let absVal = abs(value)
+        if absVal >= 100 { return String(format: "%.1f", value) }
+        if absVal >= 1 { return String(format: "%.2f", value) }
+        if absVal >= 0.01 { return String(format: "%.4f", value) }
+        return String(format: "%.5f", value)
     }
 
     private func nearestPoint(to date: Date, in points: [KlinePoint]) -> KlinePoint? {
