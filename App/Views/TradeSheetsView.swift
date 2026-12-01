@@ -61,6 +61,8 @@ struct QuickOrderSheet: View {
         settings: AppSettings,
         tradingStore: OKXTradingStore,
         initialSide: TradeOrderSide = .buy,
+        initialOrderType: TradeOrderType = .market,
+        initialLimitPrice: Double? = nil,
         onOpenTradingSettings: @escaping () -> Void,
         onOrderSucceeded: @escaping (String) -> Void
     ) {
@@ -72,6 +74,10 @@ struct QuickOrderSheet: View {
         self.onOpenTradingSettings = onOpenTradingSettings
         self.onOrderSucceeded = onOrderSucceeded
         _side = State(initialValue: initialSide)
+        _orderType = State(initialValue: initialOrderType)
+        if let initialLimitPrice, initialLimitPrice > 0 {
+            _limitPriceText = State(initialValue: plainNumber(initialLimitPrice))
+        }
     }
 
     private var isDerivative: Bool {
@@ -1324,7 +1330,11 @@ struct AssetPositionAndOrdersCard: View {
     let settings: AppSettings
     let onClosePosition: (AccountPositionItem) -> Void
     let onEditTPSL: (AccountPositionItem) -> Void
+    var onTrailingStop: ((AccountPositionItem) -> Void)? = nil
+    var onReversePosition: ((AccountPositionItem) -> Void)? = nil
     let onShowToast: (String) -> Void
+
+    @State private var amendingOrder: OKXPendingOrder?
 
     private var positions: [AccountPositionItem] {
         tradingStore.positions(for: asset.id)
@@ -1406,11 +1416,11 @@ struct AssetPositionAndOrdersCard: View {
                         }
 
                         if canTrade {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 Button {
                                     onEditTPSL(pos)
                                 } label: {
-                                    Label(posAlgos.isEmpty ? "设止盈止损" : "改止盈止损", systemImage: "scope")
+                                    Text(posAlgos.isEmpty ? "止盈止损" : "改TP/SL")
                                         .font(.caption2.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 4)
@@ -1418,10 +1428,37 @@ struct AssetPositionAndOrdersCard: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
 
+                                if let onTrailingStop {
+                                    Button {
+                                        onTrailingStop(pos)
+                                    } label: {
+                                        Text("追踪止损")
+                                            .font(.caption2.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 4)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+
+                                if let onReversePosition {
+                                    Button {
+                                        onReversePosition(pos)
+                                    } label: {
+                                        Text("反手")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 4)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(.orange)
+                                    .controlSize(.small)
+                                }
+
                                 Button {
                                     onClosePosition(pos)
                                 } label: {
-                                    Label("快捷平仓", systemImage: "xmark.circle.fill")
+                                    Text("平仓")
                                         .font(.caption2.weight(.bold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 4)
@@ -1453,6 +1490,13 @@ struct AssetPositionAndOrdersCard: View {
 
                         Spacer()
 
+                        Button("改价") {
+                            amendingOrder = order
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
+
                         Button("撤单") {
                             Task {
                                 do {
@@ -1475,6 +1519,11 @@ struct AssetPositionAndOrdersCard: View {
             }
             .padding(12)
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .sheet(item: $amendingOrder) { order in
+                AmendOrderSheet(order: order, tradingStore: tradingStore) { msg in
+                    onShowToast(msg)
+                }
+            }
         }
     }
 }
@@ -1488,6 +1537,7 @@ struct OpenOrdersSectionView: View {
     let onShowToast: (String) -> Void
 
     @State private var confirmCancelAll = false
+    @State private var amendingOrder: OKXPendingOrder?
 
     private var pending: [OKXPendingOrder] {
         tradingStore.pendingOrders(accountID: selectedAccountID)
@@ -1579,6 +1629,11 @@ struct OpenOrdersSectionView: View {
         } message: {
             Text("将撤销当前筛选范围内全部 \(pending.count + algos.count) 笔普通委托及止盈止损单。")
         }
+        .sheet(item: $amendingOrder) { order in
+            AmendOrderSheet(order: order, tradingStore: tradingStore) { msg in
+                onShowToast(msg)
+            }
+        }
     }
 
     private func pendingOrderRow(_ order: OKXPendingOrder) -> some View {
@@ -1622,20 +1677,29 @@ struct OpenOrdersSectionView: View {
 
             Spacer()
 
-            Button("撤单") {
-                Task {
-                    do {
-                        try await tradingStore.cancelOrder(order)
-                        onShowToast("已撤单：\(order.displayPair)")
-                    } catch {
-                        onShowToast(error.localizedDescription)
+            HStack(spacing: 6) {
+                Button("改价") {
+                    amendingOrder = order
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
+
+                Button("撤单") {
+                    Task {
+                        do {
+                            try await tradingStore.cancelOrder(order)
+                            onShowToast("已撤单：\(order.displayPair)")
+                        } catch {
+                            onShowToast(error.localizedDescription)
+                        }
                     }
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(MarketColors.red)
+                .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(MarketColors.red)
-            .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
         }
         .padding(11)
         .background(cardBackground, in: RoundedRectangle(cornerRadius: 11))
@@ -1664,6 +1728,14 @@ struct OpenOrdersSectionView: View {
                 }
 
                 HStack(spacing: 10) {
+                    if let cb = order.callbackRatio {
+                        Text("追踪回调 \(String(format: "%.2f%%", cb * 100))")
+                            .foregroundStyle(.purple)
+                    }
+                    if let act = order.activePx {
+                        Text("激活 \(MarketFormatter.price(act))")
+                            .foregroundStyle(.secondary)
+                    }
                     if let tp = order.tpTriggerPx {
                         Text("止盈 \(MarketFormatter.price(tp))")
                             .foregroundStyle(MarketColors.green)

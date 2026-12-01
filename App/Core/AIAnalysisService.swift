@@ -159,6 +159,59 @@ nonisolated struct AIAnalysisService: Sendable {
         return reply.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 基于近期已平仓历史战绩生成 AI 交易复盘与风控改进报告（不做字数截断）
+    func analyzeTradingHistory(
+        records: [OKXPositionHistoryItem],
+        stats: PositionHistoryStats,
+        configuration: AIProviderConfiguration
+    ) async throws -> AIAnalysisReport {
+        let system = """
+        你是一位专业、客观、重风控的量化与合约交易复盘教练。
+        规则：
+        1. 严格依据提供的已平仓记录和统计数据进行复盘，绝不编造未提供的交易。
+        2. 使用中文输出，从「核心绩效诊断」「盈亏结构与风控习惯（杠杆/止损/强平）」「手续费与资金费率磨损」「具体可执行改进清单」四个维度展开，分析充分不做字数截断。
+        3. 末尾附一句风险提示。
+        """
+
+        let recentSummary = records.prefix(25).map { item in
+            let holdMin = max(Int(item.closedAt.timeIntervalSince(item.openedAt) / 60), 1)
+            return "\(item.displayPair) \(item.side.label) \(Int(item.leverage.rounded()))x(\(item.marginMode)) | 开 \(MarketFormatter.price(item.openAvgPx, includeSymbol: false)) 平 \(MarketFormatter.price(item.closeAvgPx, includeSymbol: false)) | 净盈亏 \(MarketFormatter.changeAmount(item.realizedPnL)) (\(MarketFormatter.changePercent(item.pnlRatioPercent))) | 手续费 \(String(format: "%.2f", item.fee)) 资费 \(String(format: "%.2f", item.fundingFee)) | \(item.closeTypeLabel) 持仓约\(holdMin)分钟"
+        }.joined(separator: "\n")
+
+        let pfText = stats.profitFactor.map { String(format: "%.2f", $0) } ?? "--"
+        let prompt = """
+        请复盘以下 OKX 近期已平仓战绩：
+
+        【汇总统计】
+        总平仓笔数: \(stats.totalTrades)（盈利 \(stats.winCount) / 亏损 \(stats.lossCount)）
+        胜率: \(String(format: "%.1f", stats.winRatePercent))%
+        累计净实现盈亏: \(MarketFormatter.changeAmount(stats.totalRealizedPnL))
+        盈亏比 (Profit Factor): \(pfText)
+        单笔最大盈利: \(MarketFormatter.changeAmount(stats.bestTradePnL))
+        单笔最大亏损: \(MarketFormatter.changeAmount(stats.worstTradePnL))
+        累计手续费: \(String(format: "%.2f", stats.totalFee)) USDT
+        累计资金费率: \(String(format: "%.2f", stats.totalFundingFee)) USDT
+
+        【最近平仓明细】
+        \(recentSummary)
+        """
+
+        let content = try await sendCompletion(
+            messages: [
+                ChatMessage(role: "system", content: system),
+                ChatMessage(role: "user", content: prompt)
+            ],
+            temperature: 0.35,
+            maxTokens: nil,
+            configuration: configuration
+        )
+        return AIAnalysisReport(
+            content: content.trimmingCharacters(in: .whitespacesAndNewlines),
+            generatedAt: Date(),
+            modelName: configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
     private func sendCompletion(
         messages: [ChatMessage],
         temperature: Double,

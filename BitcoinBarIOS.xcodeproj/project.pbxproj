@@ -14,6 +14,7 @@
 		205EF97187B4D5A6E9D980B5 /* NotificationDispatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670E253680AB97A847BCAC11 /* NotificationDispatcher.swift */; };
 		249A56E9EC33234FE3D39DC1 /* MarketListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA92BC90FDAD60CA5BFA744E /* MarketListView.swift */; };
 		25B6B524186E52A09CB278D0 /* Formatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0755E6C44040A872E3E8EAAF /* Formatting.swift */; };
+		2B310E997235173E29DB8C28 /* TradeProViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4A66D8BB573B3E131A6A9D9 /* TradeProViews.swift */; };
 		304BE2E224CA08418C96EB6E /* PortfolioStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BEB595472C5EDA3047806D2 /* PortfolioStore.swift */; };
 		3B2746A867D469081F27432E /* WatchlistStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 635C2691697194B097422D3B /* WatchlistStore.swift */; };
 		4398D96A3FB05E11392AEB41 /* AIAnalysisService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F3F63E9C6038F03805C3CA /* AIAnalysisService.swift */; };
@@ -83,6 +84,7 @@
 		93969E1C6BCB4E084692F3C3 /* BitcoinBarLiveActivity.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = BitcoinBarLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		95A864AEB7AB54C8605BDC48 /* BitcoinBarLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BitcoinBarLiveActivityBundle.swift; sourceTree = "<group>"; };
 		98E658EB890C664DAB0559C1 /* BitcoinBarIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BitcoinBarIOSApp.swift; sourceTree = "<group>"; };
+		A4A66D8BB573B3E131A6A9D9 /* TradeProViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeProViews.swift; sourceTree = "<group>"; };
 		AA92BC90FDAD60CA5BFA744E /* MarketListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketListView.swift; sourceTree = "<group>"; };
 		B0AADD8356673683B8D450EB /* TickerLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TickerLiveActivityWidget.swift; sourceTree = "<group>"; };
 		B1CF58A5EC866F64D85475FE /* TradeSheetsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeSheetsView.swift; sourceTree = "<group>"; };
@@ -120,6 +122,7 @@
 				1EC38774FA70ABFB908F940C /* RiskCenterView.swift */,
 				54D4A488AA971C4E46DA199D /* SettingsView.swift */,
 				CCA432EADB7F40EAE0C03251 /* SparklineAndCharts.swift */,
+				A4A66D8BB573B3E131A6A9D9 /* TradeProViews.swift */,
 				B1CF58A5EC866F64D85475FE /* TradeSheetsView.swift */,
 			);
 			path = Views;
@@ -289,6 +292,7 @@
 				06D5C2F919DDAFEA128354AE /* SettingsView.swift in Sources */,
 				1D1CD97935F567134AEFF3F5 /* SparklineAndCharts.swift in Sources */,
 				7784EB3A44F7A86CF435125E /* TickerLiveActivityAttributes.swift in Sources */,
+				2B310E997235173E29DB8C28 /* TradeProViews.swift in Sources */,
 				F90F34633C4A05149BCA62BA /* TradeSheetsView.swift in Sources */,
 				3B2746A867D469081F27432E /* WatchlistStore.swift in Sources */,
 			);

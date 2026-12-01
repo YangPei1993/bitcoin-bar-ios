@@ -90,8 +90,12 @@ struct InteractiveMarketChart: View {
 
     @State private var chartStyle: DetailChartStyle = .candle
     @State private var showMA = true
+    @State private var showEMA = false
+    @State private var showBOLL = false
     @State private var showOverlayLines = true
     @State private var visibleCount = 52
+    @State private var trailingOffset = 0
+    @State private var magnifyStartCount = 52
     @State private var selectedPoint: KlinePoint?
 
     var body: some View {
@@ -109,12 +113,28 @@ struct InteractiveMarketChart: View {
                 VStack(spacing: 4) {
                     mainPriceChart
                     volumeSubChart
+                    if maxTrailingOffset > 0 {
+                        historyScrubberBar
+                    }
                 }
+                .simultaneousGesture(
+                    MagnificationGesture()
+                        .onChanged { scale in
+                            guard scale > 0 else { return }
+                            let next = Int((Double(magnifyStartCount) / Double(scale)).rounded())
+                            visibleCount = min(max(next, 20), min(max(klines.count, 20), 160))
+                        }
+                        .onEnded { _ in
+                            magnifyStartCount = visibleCount
+                        }
+                )
             }
         }
         .onChange(of: interval) { _, _ in
             selectedPoint = nil
             visibleCount = 52
+            magnifyStartCount = 52
+            trailingOffset = 0
         }
     }
 
@@ -161,6 +181,9 @@ struct InteractiveMarketChart: View {
                     .foregroundStyle(showMA ? Color.orange : Color.secondary)
                 }
                 .buttonStyle(.plain)
+
+                iosIndicatorChip(title: "EMA", color: .cyan, isOn: showEMA) { showEMA.toggle() }
+                iosIndicatorChip(title: "BOLL", color: .indigo, isOn: showBOLL) { showBOLL.toggle() }
             }
 
             if overlayLines.isEmpty == false {
@@ -172,7 +195,7 @@ struct InteractiveMarketChart: View {
                         Text("仓位线")
                             .font(.caption.weight(.semibold))
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
@@ -185,9 +208,22 @@ struct InteractiveMarketChart: View {
 
             Spacer()
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                if trailingOffset > 0 {
+                    Button("最新") {
+                        withAnimation(.easeOut(duration: 0.16)) { trailingOffset = 0 }
+                    }
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
+                }
+
                 Button {
                     visibleCount = max(20, Int(Double(visibleCount) * 0.75))
+                    magnifyStartCount = visibleCount
                 } label: {
                     Image(systemName: "plus.magnifyingglass")
                         .font(.subheadline)
@@ -197,6 +233,7 @@ struct InteractiveMarketChart: View {
 
                 Button {
                     visibleCount = min(max(klines.count, 20), min(160, Int(Double(visibleCount) * 1.3)))
+                    magnifyStartCount = visibleCount
                 } label: {
                     Image(systemName: "minus.magnifyingglass")
                         .font(.subheadline)
@@ -205,6 +242,58 @@ struct InteractiveMarketChart: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private func iosIndicatorChip(title: String, color: Color, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Circle().fill(color).frame(width: 5, height: 5)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isOn ? color.opacity(0.18) : Color(.tertiarySystemFill))
+            )
+            .foregroundStyle(isOn ? color : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 历史 K 线左右平移回看条（避免与 ScrollView 竖向滚动和手指十字查价手势冲突）
+    private var historyScrubberBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                trailingOffset = min(maxTrailingOffset, trailingOffset + max(visibleCount / 4, 5))
+            } label: {
+                Image(systemName: "chevron.left.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+
+            Slider(
+                value: Binding(
+                    get: { Double(maxTrailingOffset - trailingOffset) },
+                    set: { trailingOffset = max(0, min(maxTrailingOffset, maxTrailingOffset - Int($0.rounded()))) }
+                ),
+                in: 0...Double(max(maxTrailingOffset, 1))
+            )
+            .tint(.accentColor)
+
+            Button {
+                trailingOffset = max(0, trailingOffset - max(visibleCount / 4, 5))
+            } label: {
+                Image(systemName: "chevron.right.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(trailingOffset > 0 ? Color.accentColor : Color.secondary.opacity(0.4))
+            }
+            .buttonStyle(.plain)
+            .disabled(trailingOffset == 0)
+        }
+        .padding(.top, 2)
     }
 
     private var crosshairHUD: some View {
@@ -249,6 +338,9 @@ struct InteractiveMarketChart: View {
         let series = visibleKlines
         let ma7Series = showMA && chartStyle == .candle ? movingAveragePoints(period: 7) : []
         let ma25Series = showMA && chartStyle == .candle ? movingAveragePoints(period: 25) : []
+        let ema7Series = showEMA && chartStyle == .candle ? emaPoints(period: 7) : []
+        let ema25Series = showEMA && chartStyle == .candle ? emaPoints(period: 25) : []
+        let bollSeries = showBOLL && chartStyle == .candle ? bollingerPoints(period: 20, multiplier: 2.0) : []
         let areaTrendColor: Color = {
             guard let first = series.first, let last = series.last else { return settings.upColor }
             return last.close >= first.close ? settings.upColor : settings.downColor
@@ -285,6 +377,39 @@ struct InteractiveMarketChart: View {
                     LineMark(x: .value("时间", item.time), y: .value("MA25", item.value), series: .value("均线", "MA25"))
                         .foregroundStyle(Color.purple.opacity(0.85))
                         .lineStyle(StrokeStyle(lineWidth: 1.2))
+                }
+
+                ForEach(ema7Series) { item in
+                    LineMark(x: .value("时间", item.time), y: .value("EMA7", item.value), series: .value("均线", "EMA7"))
+                        .foregroundStyle(Color.cyan.opacity(0.9))
+                        .lineStyle(StrokeStyle(lineWidth: 1.2))
+                }
+
+                ForEach(ema25Series) { item in
+                    LineMark(x: .value("时间", item.time), y: .value("EMA25", item.value), series: .value("均线", "EMA25"))
+                        .foregroundStyle(Color.pink.opacity(0.85))
+                        .lineStyle(StrokeStyle(lineWidth: 1.2))
+                }
+
+                ForEach(bollSeries) { item in
+                    AreaMark(
+                        x: .value("时间", item.time),
+                        yStart: .value("BOLL下", item.lower),
+                        yEnd: .value("BOLL上", item.upper)
+                    )
+                    .foregroundStyle(Color.indigo.opacity(0.08))
+
+                    LineMark(x: .value("时间", item.time), y: .value("BOLL上", item.upper), series: .value("布林", "BOLL_UP"))
+                        .foregroundStyle(Color.indigo.opacity(0.75))
+                        .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 2]))
+
+                    LineMark(x: .value("时间", item.time), y: .value("BOLL中", item.middle), series: .value("布林", "BOLL_MID"))
+                        .foregroundStyle(Color.indigo.opacity(0.88))
+                        .lineStyle(StrokeStyle(lineWidth: 0.9))
+
+                    LineMark(x: .value("时间", item.time), y: .value("BOLL下", item.lower), series: .value("布林", "BOLL_LOW"))
+                        .foregroundStyle(Color.indigo.opacity(0.75))
+                        .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 2]))
                 }
             } else {
                 ForEach(series) { point in
@@ -484,11 +609,18 @@ struct InteractiveMarketChart: View {
             }
     }
 
+    private var maxTrailingOffset: Int {
+        let count = min(max(visibleCount, 16), klines.count)
+        return max(klines.count - count, 0)
+    }
+
     private var visibleRange: Range<Int> {
         guard klines.isEmpty == false else { return 0..<0 }
         let count = min(max(visibleCount, 16), klines.count)
-        let start = max(klines.count - count, 0)
-        return start..<klines.count
+        let clampedOffset = min(max(trailingOffset, 0), maxTrailingOffset)
+        let end = klines.count - clampedOffset
+        let start = max(end - count, 0)
+        return start..<end
     }
 
     private var visibleKlines: [KlinePoint] {
@@ -512,9 +644,14 @@ struct InteractiveMarketChart: View {
     }
 
     private var yDomain: ClosedRange<Double> {
-        guard let minVal = visibleKlines.map(\.low).min(),
-              let maxVal = visibleKlines.map(\.high).max() else {
+        guard var minVal = visibleKlines.map(\.low).min(),
+              var maxVal = visibleKlines.map(\.high).max() else {
             return 0...1
+        }
+        if showBOLL && chartStyle == .candle {
+            let boll = bollingerPoints(period: 20, multiplier: 2.0)
+            if let bMin = boll.map(\.lower).min() { minVal = min(minVal, bMin) }
+            if let bMax = boll.map(\.upper).max() { maxVal = max(maxVal, bMax) }
         }
         let span = max(maxVal - minVal, maxVal * 0.0005, 0.00000001)
         let padding = span * 0.10
@@ -556,6 +693,53 @@ struct InteractiveMarketChart: View {
             if idx >= period - 1 && range.contains(idx) {
                 points.append(MAPoint(time: klines[idx].openTime, value: sum / Double(period)))
             }
+        }
+        return points
+    }
+
+    private struct BollPoint: Identifiable {
+        let time: Date
+        let upper: Double
+        let middle: Double
+        let lower: Double
+        var id: Date { time }
+    }
+
+    private func emaPoints(period: Int) -> [MAPoint] {
+        guard klines.count >= period else { return [] }
+        let range = visibleRange
+        let alpha = 2.0 / Double(period + 1)
+        var ema = klines.prefix(period).map(\.close).reduce(0, +) / Double(period)
+        var points: [MAPoint] = []
+        for idx in (period - 1)..<klines.count {
+            if idx >= period {
+                ema = alpha * klines[idx].close + (1.0 - alpha) * ema
+            }
+            if range.contains(idx) {
+                points.append(MAPoint(time: klines[idx].openTime, value: ema))
+            }
+        }
+        return points
+    }
+
+    private func bollingerPoints(period: Int, multiplier: Double) -> [BollPoint] {
+        guard klines.count >= period else { return [] }
+        let range = visibleRange
+        var points: [BollPoint] = []
+        for idx in (period - 1)..<klines.count where range.contains(idx) {
+            let slice = klines[(idx - period + 1)...idx]
+            let mean = slice.reduce(0.0) { $0 + $1.close } / Double(period)
+            let variance = slice.reduce(0.0) { acc, pt in
+                let diff = pt.close - mean
+                return acc + diff * diff
+            } / Double(period)
+            let std = sqrt(max(variance, 0))
+            points.append(BollPoint(
+                time: klines[idx].openTime,
+                upper: mean + multiplier * std,
+                middle: mean,
+                lower: mean - multiplier * std
+            ))
         }
         return points
     }

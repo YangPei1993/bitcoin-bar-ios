@@ -303,6 +303,98 @@ nonisolated struct PlaceTPSLRequest: Sendable {
     let triggerPriceType: TriggerPriceType
 }
 
+/// 挂单原地改价/改量请求
+nonisolated struct AmendOrderRequest: Sendable {
+    let order: OKXPendingOrder
+    let newPrice: Double?
+    let newSize: Double?
+}
+
+/// 移动追踪止损请求（OKX move_order_stop）
+nonisolated struct TrailingStopRequest: Sendable {
+    let position: AccountPositionItem
+    /// 回调比例百分比，例如 1.5 表示 1.5%（OKX 传 0.015）
+    let callbackPercent: Double
+    /// 可选激活价格（留空则立即开始追踪）
+    let activePrice: Double?
+}
+
+/// 合约资金费率与结算时间
+nonisolated struct OKXFundingRateInfo: Equatable, Sendable {
+    let instId: String
+    /// 当前资金费率（小数，如 0.0001 表示 0.01%）
+    let fundingRate: Double
+    /// 上期已结算费率
+    let prevSettledRate: Double?
+    /// 下次结算时间
+    let nextFundingTime: Date
+    let updatedAt: Date
+}
+
+/// 盘口单档深度
+nonisolated struct OrderBookLevel: Identifiable, Equatable, Sendable {
+    let id: String
+    let price: Double
+    let size: Double
+    let totalRatio: Double
+}
+
+/// 5 档盘口深度快照
+nonisolated struct OKXOrderBookSnapshot: Equatable, Sendable {
+    let instId: String
+    /// 卖盘（价格从高到低展示，靠近买一在底部）
+    let asks: [OrderBookLevel]
+    /// 买盘（价格从高到低展示，买一在顶部）
+    let bids: [OrderBookLevel]
+    /// 买盘总量占比（0...1）
+    let bidDominance: Double
+    let updatedAt: Date
+}
+
+/// 历史已平仓记录（OKX positions-history）
+nonisolated struct OKXPositionHistoryItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let accountID: UUID
+    let accountName: String
+    let isSimulated: Bool
+    let instId: String
+    let instType: String
+    let side: PositionSide
+    let marginMode: String
+    let leverage: Double
+    let openAvgPx: Double
+    let closeAvgPx: Double
+    let closeMaxPos: Double
+    let realizedPnL: Double
+    /// 收益率百分比
+    let pnlRatioPercent: Double
+    let fee: Double
+    let fundingFee: Double
+    let closeTypeLabel: String
+    let openedAt: Date
+    let closedAt: Date
+
+    var displayPair: String {
+        let parts = instId.split(separator: "-")
+        if parts.count >= 2 { return "\(parts[0])/\(parts[1])" }
+        return instId
+    }
+}
+
+/// 历史平仓战绩统计
+nonisolated struct PositionHistoryStats: Equatable, Sendable {
+    let totalTrades: Int
+    let winCount: Int
+    let lossCount: Int
+    let winRatePercent: Double
+    let totalRealizedPnL: Double
+    let totalFee: Double
+    let totalFundingFee: Double
+    let bestTradePnL: Double
+    let worstTradePnL: Double
+    let profitFactor: Double?
+}
+
 /// 当前普通未成交委托
 nonisolated struct OKXPendingOrder: Identifiable, Equatable, Sendable {
     let id: String
@@ -359,6 +451,10 @@ nonisolated struct OKXAlgoOrder: Identifiable, Equatable, Sendable {
     let closeFraction: String?
     let tpTriggerPx: Double?
     let slTriggerPx: Double?
+    /// 移动追踪止损回调比例（小数，如 0.02 = 2%）
+    let callbackRatio: Double?
+    /// 移动追踪止损激活价
+    let activePx: Double?
     let createdAt: Date
 
     var displayPair: String {
@@ -367,7 +463,16 @@ nonisolated struct OKXAlgoOrder: Identifiable, Equatable, Sendable {
         return instId
     }
 
+    var isTrailingStop: Bool {
+        ordType == "move_order_stop"
+    }
+
     var directionLabel: String {
+        if isTrailingStop {
+            if posSide == "long" { return "平多追踪止损" }
+            if posSide == "short" { return "平空追踪止损" }
+            return "追踪止损"
+        }
         if posSide == "long" { return "平多止盈止损" }
         if posSide == "short" { return "平空止盈止损" }
         return side == "sell" ? "卖出止盈止损" : "买入止盈止损"
@@ -466,6 +571,74 @@ nonisolated struct OKXTradingService: Sendable {
             tickSz: Decimal(string: tickStr) ?? Decimal(string: "0.01")!,
             tickSzString: tickStr,
             maxLeverage: Double(raw.lever ?? "") ?? 50
+        )
+    }
+
+    func fetchFundingRate(instId: String, baseURL: String) async throws -> OKXFundingRateInfo {
+        guard let url = URL(string: "\(baseURL)/api/v5/public/funding-rate?instId=\(instId)") else {
+            throw ExchangeAPIError.invalidBaseURL
+        }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, _) = try await performRequest(request)
+        let envelope = try JSONDecoder().decode(OKXTradeEnvelope<OKXRawFundingRate>.self, from: data)
+        guard envelope.code == "0", let raw = envelope.data.first else {
+            throw OKXTradeError.okxRejected(code: envelope.code, message: envelope.msg ?? "未获取到资金费率")
+        }
+        let rate = Double(raw.fundingRate ?? "") ?? 0
+        let prev = Double(raw.settFundingRate ?? "")
+        let fundingMs = Double(raw.fundingTime ?? "") ?? (Date().timeIntervalSince1970 * 1000)
+        return OKXFundingRateInfo(
+            instId: raw.instId,
+            fundingRate: rate,
+            prevSettledRate: prev,
+            nextFundingTime: Date(timeIntervalSince1970: fundingMs / 1000),
+            updatedAt: Date()
+        )
+    }
+
+    func fetchOrderBook(instId: String, depth: Int = 5, baseURL: String) async throws -> OKXOrderBookSnapshot {
+        guard let url = URL(string: "\(baseURL)/api/v5/market/books?instId=\(instId)&sz=\(depth)") else {
+            throw ExchangeAPIError.invalidBaseURL
+        }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, _) = try await performRequest(request)
+        let envelope = try JSONDecoder().decode(OKXTradeEnvelope<OKXRawOrderBook>.self, from: data)
+        guard envelope.code == "0", let raw = envelope.data.first else {
+            throw OKXTradeError.okxRejected(code: envelope.code, message: envelope.msg ?? "未获取到盘口深度")
+        }
+
+        let parsedAsks = raw.asks.prefix(depth).compactMap { row -> (Double, Double)? in
+            guard row.count >= 2, let px = Double(row[0]), let sz = Double(row[1]), px > 0, sz > 0 else { return nil }
+            return (px, sz)
+        }
+        let parsedBids = raw.bids.prefix(depth).compactMap { row -> (Double, Double)? in
+            guard row.count >= 2, let px = Double(row[0]), let sz = Double(row[1]), px > 0, sz > 0 else { return nil }
+            return (px, sz)
+        }
+
+        let maxAskSize = parsedAsks.map(\.1).max() ?? 1
+        let maxBidSize = parsedBids.map(\.1).max() ?? 1
+        let maxSideSize = max(maxAskSize, maxBidSize, 0.0000001)
+        let totalAsk = parsedAsks.reduce(0) { $0 + $1.1 }
+        let totalBid = parsedBids.reduce(0) { $0 + $1.1 }
+        let dominance = (totalAsk + totalBid) > 0 ? (totalBid / (totalAsk + totalBid)) : 0.5
+
+        // 卖盘按价格从高到低展示（卖 5 在上，卖 1 贴近中轴）
+        let asks = parsedAsks.reversed().enumerated().map { idx, item in
+            OrderBookLevel(id: "ask-\(idx)-\(item.0)", price: item.0, size: item.1, totalRatio: min(item.1 / maxSideSize, 1))
+        }
+        let bids = parsedBids.enumerated().map { idx, item in
+            OrderBookLevel(id: "bid-\(idx)-\(item.0)", price: item.0, size: item.1, totalRatio: min(item.1 / maxSideSize, 1))
+        }
+
+        return OKXOrderBookSnapshot(
+            instId: instId,
+            asks: asks,
+            bids: bids,
+            bidDominance: dominance,
+            updatedAt: Date()
         )
     }
 
@@ -744,13 +917,21 @@ nonisolated struct OKXTradingService: Sendable {
             profile: profile,
             credentials: credentials
         )
-        let combined = (await condTask?.data ?? []) + (await ocoTask?.data ?? [])
+        async let trailTask = try? okxGET(
+            OKXTradeEnvelope<OKXRawAlgoOrder>.self,
+            path: "/api/v5/trade/orders-algo-pending?ordType=move_order_stop",
+            profile: profile,
+            credentials: credentials
+        )
+        let combined = (await condTask?.data ?? []) + (await ocoTask?.data ?? []) + (await trailTask?.data ?? [])
         var seen = Set<String>()
         var result: [OKXAlgoOrder] = []
         for raw in combined where seen.insert(raw.algoId).inserted {
             let tsMs = Double(raw.cTime ?? "") ?? (Date().timeIntervalSince1970 * 1000)
             let tp = Double(raw.tpTriggerPx ?? "").flatMap { $0 > 0 ? $0 : nil }
             let sl = Double(raw.slTriggerPx ?? "").flatMap { $0 > 0 ? $0 : nil }
+            let cbRatio = Double(raw.callbackRatio ?? "").flatMap { $0 > 0 ? $0 : nil }
+            let actPx = Double(raw.activePx ?? "").flatMap { $0 > 0 ? $0 : nil }
             result.append(
                 OKXAlgoOrder(
                     id: "\(profile.id.uuidString)-algo-\(raw.algoId)",
@@ -768,11 +949,137 @@ nonisolated struct OKXTradingService: Sendable {
                     closeFraction: raw.closeFraction,
                     tpTriggerPx: tp,
                     slTriggerPx: sl,
+                    callbackRatio: cbRatio,
+                    activePx: actPx,
                     createdAt: Date(timeIntervalSince1970: tsMs / 1000)
                 )
             )
         }
         return result.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func amendOrder(
+        order: OKXPendingOrder,
+        newPrice: String?,
+        newSize: String?,
+        profile: ExchangeAccountProfile,
+        credentials: ExchangeCredentials
+    ) async throws {
+        var body: [String: Any] = [
+            "instId": order.instId,
+            "ordId": order.ordId
+        ]
+        if let newPrice, newPrice.isEmpty == false {
+            body["newPx"] = newPrice
+        }
+        if let newSize, newSize.isEmpty == false {
+            body["newSz"] = newSize
+        }
+        let resp = try await okxPOST(
+            OKXTradeEnvelope<OKXOrderAck>.self,
+            path: "/api/v5/trade/amend-order",
+            body: body,
+            profile: profile,
+            credentials: credentials
+        )
+        if let first = resp.data.first, let sCode = first.sCode, sCode != "0" {
+            throw OKXTradeError.okxRejected(code: sCode, message: first.sMsg ?? "修改委托失败")
+        }
+    }
+
+    /// 挂移动追踪止损策略单（move_order_stop）
+    func placeTrailingStop(
+        position: AccountPositionItem,
+        callbackRatioString: String,
+        activePx: String?,
+        sizeString: String,
+        profile: ExchangeAccountProfile,
+        credentials: ExchangeCredentials
+    ) async throws -> String {
+        let algoClOrdId = Self.makeClientOrderID(prefix: "bbtr")
+        let closeSide = position.side == .long ? "sell" : "buy"
+        var body: [String: Any] = [
+            "instId": position.marketAsset.id,
+            "tdMode": position.rawMarginMode,
+            "side": closeSide,
+            "ordType": "move_order_stop",
+            "sz": sizeString,
+            "callbackRatio": callbackRatioString,
+            "reduceOnly": true,
+            "algoClOrdId": algoClOrdId
+        ]
+        if position.rawPosSide == "long" || position.rawPosSide == "short" {
+            body["posSide"] = position.rawPosSide
+        } else {
+            body["posSide"] = "net"
+        }
+        if let activePx, activePx.isEmpty == false {
+            body["activePx"] = activePx
+        }
+        let resp = try await okxPOST(
+            OKXTradeEnvelope<OKXAlgoAck>.self,
+            path: "/api/v5/trade/order-algo",
+            body: body,
+            profile: profile,
+            credentials: credentials
+        )
+        if let first = resp.data.first {
+            if let sCode = first.sCode, sCode != "0" {
+                throw OKXTradeError.okxRejected(code: sCode, message: first.sMsg ?? "挂移动追踪止损失败")
+            }
+            return first.algoId ?? algoClOrdId
+        }
+        return algoClOrdId
+    }
+
+    /// 查询最近已平仓历史战绩
+    func fetchPositionHistory(
+        limit: Int = 30,
+        profile: ExchangeAccountProfile,
+        credentials: ExchangeCredentials
+    ) async throws -> [OKXPositionHistoryItem] {
+        let resp = try await okxGET(
+            OKXTradeEnvelope<OKXRawPositionHistory>.self,
+            path: "/api/v5/account/positions-history?limit=\(limit)",
+            profile: profile,
+            credentials: credentials
+        )
+        return resp.data.map { raw in
+            let dir = (raw.direction ?? "").lowercased()
+            let side: PositionSide = dir == "short" ? .short : .long
+            let mgn = raw.mgnMode == "isolated" ? "逐仓" : "全仓"
+            let cMs = Double(raw.cTime ?? "") ?? (Date().timeIntervalSince1970 * 1000)
+            let uMs = Double(raw.uTime ?? "") ?? cMs
+            let closeType: String = switch raw.type {
+            case "1": "部分平仓"
+            case "2": "全部平仓"
+            case "3": "强平"
+            case "4": "强减"
+            case "5": "ADL 自动减仓"
+            default: "已平仓"
+            }
+            return OKXPositionHistoryItem(
+                id: "\(profile.id.uuidString)-hist-\(raw.posId ?? UUID().uuidString)-\(raw.uTime ?? "")",
+                accountID: profile.id,
+                accountName: profile.name,
+                isSimulated: profile.isSimulated,
+                instId: raw.instId,
+                instType: raw.instType ?? "SWAP",
+                side: side,
+                marginMode: mgn,
+                leverage: Double(raw.lever ?? "") ?? 1,
+                openAvgPx: Double(raw.openAvgPx ?? "") ?? 0,
+                closeAvgPx: Double(raw.closeAvgPx ?? "") ?? 0,
+                closeMaxPos: Double(raw.closeTotalPos ?? "") ?? Double(raw.openMaxPos ?? "") ?? 0,
+                realizedPnL: Double(raw.realizedPnl ?? "") ?? Double(raw.pnl ?? "") ?? 0,
+                pnlRatioPercent: (Double(raw.pnlRatio ?? "") ?? 0) * 100,
+                fee: Double(raw.fee ?? "") ?? 0,
+                fundingFee: Double(raw.fundingFee ?? "") ?? 0,
+                closeTypeLabel: closeType,
+                openedAt: Date(timeIntervalSince1970: cMs / 1000),
+                closedAt: Date(timeIntervalSince1970: uMs / 1000)
+            )
+        }
     }
 
     func cancelOrder(
@@ -1009,9 +1316,12 @@ final class OKXTradingStore {
 
     private(set) var pendingOrders: [OKXPendingOrder] = []
     private(set) var algoOrders: [OKXAlgoOrder] = []
+    private(set) var positionHistory: [OKXPositionHistoryItem] = []
     private(set) var isLoadingOrders = false
+    private(set) var isLoadingHistory = false
     private(set) var isSubmitting = false
     private(set) var lastOrdersError: String?
+    private(set) var lastHistoryError: String?
 
     @ObservationIgnored private let portfolio: PortfolioStore
     @ObservationIgnored private let service: OKXTradingService
@@ -1055,6 +1365,80 @@ final class OKXTradingStore {
     func algoOrders(accountID: UUID?) -> [OKXAlgoOrder] {
         guard let accountID else { return algoOrders }
         return algoOrders.filter { $0.accountID == accountID }
+    }
+
+    func positionHistory(accountID: UUID?) -> [OKXPositionHistoryItem] {
+        guard let accountID else { return positionHistory }
+        return positionHistory.filter { $0.accountID == accountID }
+    }
+
+    func historyStats(accountID: UUID?) -> PositionHistoryStats {
+        let items = positionHistory(accountID: accountID)
+        let wins = items.filter { $0.realizedPnL > 0 }
+        let losses = items.filter { $0.realizedPnL < 0 }
+        let totalPnL = items.reduce(0) { $0 + $1.realizedPnL }
+        let totalFee = items.reduce(0) { $0 + $1.fee }
+        let totalFunding = items.reduce(0) { $0 + $1.fundingFee }
+        let winSum = wins.reduce(0) { $0 + $1.realizedPnL }
+        let lossAbs = abs(losses.reduce(0) { $0 + $1.realizedPnL })
+        let pf: Double? = lossAbs > 0 ? (winSum / lossAbs) : (winSum > 0 ? 99.9 : nil)
+        return PositionHistoryStats(
+            totalTrades: items.count,
+            winCount: wins.count,
+            lossCount: losses.count,
+            winRatePercent: items.isEmpty ? 0 : (Double(wins.count) / Double(items.count) * 100),
+            totalRealizedPnL: totalPnL,
+            totalFee: totalFee,
+            totalFundingFee: totalFunding,
+            bestTradePnL: items.map(\.realizedPnL).max() ?? 0,
+            worstTradePnL: items.map(\.realizedPnL).min() ?? 0,
+            profitFactor: pf
+        )
+    }
+
+    /// 公开拉取合约资金费率（免登录密钥）
+    func fetchFundingRate(for asset: CryptoAsset) async -> OKXFundingRateInfo? {
+        guard asset.instrumentKind == .swap else { return nil }
+        let baseURL = allEnabledOKXAccounts.first?.resolvedBaseURL ?? ExchangeKind.okx.defaultBaseURL
+        return try? await service.fetchFundingRate(instId: asset.id, baseURL: baseURL)
+    }
+
+    /// 公开拉取 5 档买卖盘口深度
+    func fetchOrderBook(for asset: CryptoAsset, depth: Int = 5) async -> OKXOrderBookSnapshot? {
+        let baseURL = allEnabledOKXAccounts.first?.resolvedBaseURL ?? ExchangeKind.okx.defaultBaseURL
+        return try? await service.fetchOrderBook(instId: asset.id, depth: depth, baseURL: baseURL)
+    }
+
+    /// 刷新最近已平仓历史战绩
+    func refreshPositionHistory() async {
+        let okxAccounts = allEnabledOKXAccounts
+        guard okxAccounts.isEmpty == false else {
+            positionHistory = []
+            lastHistoryError = nil
+            return
+        }
+        isLoadingHistory = true
+        lastHistoryError = nil
+        defer { isLoadingHistory = false }
+
+        var collected: [OKXPositionHistoryItem] = []
+        var firstErr: String?
+        for profile in okxAccounts {
+            let creds = portfolio.credentials(for: profile.id).trimmed
+            guard creds.apiKey.isEmpty == false, creds.secretKey.isEmpty == false, creds.passphrase.isEmpty == false else {
+                continue
+            }
+            do {
+                let items = try await service.fetchPositionHistory(limit: 30, profile: profile, credentials: creds)
+                collected.append(contentsOf: items)
+            } catch {
+                if firstErr == nil {
+                    firstErr = "\(profile.name)：\(error.localizedDescription)"
+                }
+            }
+        }
+        positionHistory = collected.sorted { $0.closedAt > $1.closedAt }
+        lastHistoryError = firstErr
     }
 
     /// 获取指定账户在交易账户中的可用 USDT 余额
@@ -1420,6 +1804,166 @@ final class OKXTradingStore {
         await postTradeRefresh()
     }
 
+    /// 原地修改未成交普通委托（价格 / 数量）
+    func amendOrder(_ req: AmendOrderRequest) async throws {
+        let (profile, creds) = try validateAccountForTrade(accountID: req.order.accountID)
+        guard (req.newPrice ?? 0) > 0 || (req.newSize ?? 0) > 0 else {
+            throw OKXTradeError.invalidInput("请填写要修改的新委托价或新数量。")
+        }
+        let kind = OKXInstrumentKind(rawValue: req.order.instType) ?? .swap
+        let asset = CryptoAsset(id: req.order.instId, symbol: String(req.order.instId.split(separator: "-").first ?? ""), name: req.order.instId, instrumentKind: kind)
+        let spec = try await instrumentSpec(for: asset, accountID: profile.id)
+        let pxStr = req.newPrice.flatMap { $0 > 0 ? spec.alignedPrice($0) : nil }
+        let szStr = req.newSize.flatMap { $0 > 0 ? spec.alignedSize(rawQuantity: $0)?.sizeString : nil }
+
+        try await authorizeIfNeeded(reason: "确认修改 \(req.order.displayPair) 委托单")
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        try await service.amendOrder(order: req.order, newPrice: pxStr, newSize: szStr, profile: profile, credentials: creds)
+        await postTradeRefresh()
+    }
+
+    /// 挂移动追踪止损（按回调百分比自动跟踪锁利润）
+    func placeTrailingStop(_ req: TrailingStopRequest) async throws -> String {
+        let (profile, creds) = try validateAccountForTrade(accountID: req.position.accountID)
+        guard req.callbackPercent >= 0.1 && req.callbackPercent <= 10.0 else {
+            throw OKXTradeError.invalidInput("回调比例需在 0.1% ~ 10% 之间。")
+        }
+        let spec = try await instrumentSpec(for: req.position.marketAsset, accountID: profile.id)
+        guard let aligned = spec.alignedSize(rawQuantity: req.position.quantity, allowMinFallback: true) else {
+            throw OKXTradeError.invalidInput("当前持仓数量不足以挂出移动追踪止损。")
+        }
+        let ratioStr = String(format: "%.4f", req.callbackPercent / 100.0)
+        let activeStr = req.activePrice.flatMap { $0 > 0 ? spec.alignedPrice($0) : nil }
+
+        let envTag = profile.isSimulated ? "模拟盘" : "实盘"
+        try await authorizeIfNeeded(reason: "确认在 OKX(\(envTag)) 为 \(req.position.displayPair) 挂出 \(String(format: "%.1f", req.callbackPercent))% 移动追踪止损")
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        let algoId = try await service.placeTrailingStop(
+            position: req.position,
+            callbackRatioString: ratioStr,
+            activePx: activeStr,
+            sizeString: aligned.sizeString,
+            profile: profile,
+            credentials: creds
+        )
+        await postTradeRefresh()
+        return algoId
+    }
+
+    /// 一键市价反手（仅需一次生物识别：先全平当前方向，再等额市价开反向仓位）
+    func reversePosition(_ position: AccountPositionItem) async throws -> String {
+        let (profile, creds) = try validateAccountForTrade(accountID: position.accountID)
+        let notional = position.notionalUSD
+        guard notional > 0, position.markPrice > 0 else {
+            throw OKXTradeError.invalidInput("未获取到有效持仓价值或标记价格，无法执行反手。")
+        }
+        if config.maxSingleOrderUSD > 0 && notional > config.maxSingleOrderUSD {
+            throw OKXTradeError.exceedsMaxOrderLimit(actual: notional, limit: config.maxSingleOrderUSD)
+        }
+
+        let newSide: TradeOrderSide = position.side == .long ? .sell : .buy
+        let spec = try await instrumentSpec(for: position.marketAsset, accountID: profile.id)
+        guard let aligned = spec.alignedSize(rawQuantity: position.quantity, allowMinFallback: true) else {
+            throw OKXTradeError.invalidInput("反手数量对齐失败，请手动平仓后再开仓。")
+        }
+
+        let envTag = profile.isSimulated ? "模拟盘" : "实盘"
+        let actionDesc = position.side == .long ? "平多反手开空" : "平空反手开多"
+        try await authorizeIfNeeded(reason: "确认在 OKX(\(envTag)) 对 \(position.displayPair) 执行\(actionDesc)（约 \(MarketFormatter.price(notional))）")
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        // 第 1 步：市价全平当前持仓
+        try await service.closePositionMarketAll(position: position, profile: profile, credentials: creds)
+        try? await Task.sleep(for: .milliseconds(250))
+
+        // 第 2 步：以原仓位等额张数市价开反方向
+        let posMode = try await resolvePositionMode(profile: profile, credentials: creds)
+        let newPosSide: String = posMode == .longShort ? (newSide == .buy ? "long" : "short") : "net"
+
+        do {
+            let ordId = try await service.placeOrder(
+                instId: position.marketAsset.id,
+                tdMode: position.rawMarginMode,
+                side: newSide.rawValue,
+                posSide: newPosSide,
+                ordType: "market",
+                size: aligned.sizeString,
+                price: nil,
+                tgtCcy: nil,
+                reduceOnly: false,
+                takeProfitPx: nil,
+                stopLossPx: nil,
+                profile: profile,
+                credentials: creds
+            )
+            await postTradeRefresh()
+            return ordId
+        } catch {
+            await postTradeRefresh()
+            throw OKXTradeError.invalidInput("原仓位已市价平仓，但反手开仓失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 紧急一键全平：先撤销筛选范围内所有 OKX 委托/策略单，再市价全平全部 OKX 持仓
+    func panicCloseAll(accountID: UUID?) async throws -> (closedPositions: Int, cancelledOrders: Int) {
+        guard config.tradingEnabled else { throw OKXTradeError.tradingDisabled }
+        let okxPositions = portfolio.positions(accountID: accountID).filter { $0.exchange == .okx }
+        let targetPending = pendingOrders(accountID: accountID)
+        let targetAlgos = algoOrders(accountID: accountID)
+        guard okxPositions.isEmpty == false || targetPending.isEmpty == false || targetAlgos.isEmpty == false else {
+            return (0, 0)
+        }
+
+        // 先校验模拟盘锁，避免中途部分执行
+        let involvedAccountIDs = Set(okxPositions.map(\.accountID) + targetPending.map(\.accountID) + targetAlgos.map(\.accountID))
+        for accID in involvedAccountIDs {
+            _ = try validateAccountForTrade(accountID: accID)
+        }
+
+        try await authorizeIfNeeded(
+            reason: "紧急一键全平：确认撤销 \(targetPending.count + targetAlgos.count) 笔挂单并市价全平 \(okxPositions.count) 个持仓"
+        )
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        var cancelled = 0
+        for (accID, list) in Dictionary(grouping: targetPending, by: \.accountID) {
+            let (profile, creds) = try validateAccountForTrade(accountID: accID)
+            try? await service.cancelBatchOrders(orders: list, profile: profile, credentials: creds)
+            cancelled += list.count
+        }
+        for (accID, list) in Dictionary(grouping: targetAlgos, by: \.accountID) {
+            let (profile, creds) = try validateAccountForTrade(accountID: accID)
+            try? await service.cancelAlgoOrders(orders: list, profile: profile, credentials: creds)
+            cancelled += list.count
+        }
+
+        var closed = 0
+        var firstErr: Error?
+        for pos in okxPositions {
+            do {
+                let (profile, creds) = try validateAccountForTrade(accountID: pos.accountID)
+                try await service.closePositionMarketAll(position: pos, profile: profile, credentials: creds)
+                closed += 1
+            } catch {
+                if firstErr == nil { firstErr = error }
+            }
+        }
+
+        await postTradeRefresh()
+        if let firstErr, closed < okxPositions.count {
+            throw OKXTradeError.invalidInput("已平仓 \(closed)/\(okxPositions.count) 个仓位、撤单 \(cancelled) 笔；部分失败：\(firstErr.localizedDescription)")
+        }
+        return (closed, cancelled)
+    }
+
     // MARK: 内部辅助
 
     private func validateAccountForTrade(accountID: UUID) throws -> (ExchangeAccountProfile, ExchangeCredentials) {
@@ -1549,5 +2093,41 @@ nonisolated private struct OKXRawAlgoOrder: Decodable {
     let closeFraction: String?
     let tpTriggerPx: String?
     let slTriggerPx: String?
+    let callbackRatio: String?
+    let activePx: String?
     let cTime: String?
+}
+
+nonisolated private struct OKXRawFundingRate: Decodable {
+    let instId: String
+    let fundingRate: String?
+    let nextFundingRate: String?
+    let settFundingRate: String?
+    let fundingTime: String?
+}
+
+nonisolated private struct OKXRawOrderBook: Decodable {
+    let asks: [[String]]
+    let bids: [[String]]
+}
+
+nonisolated private struct OKXRawPositionHistory: Decodable {
+    let posId: String?
+    let instId: String
+    let instType: String?
+    let mgnMode: String?
+    let direction: String?
+    let lever: String?
+    let openAvgPx: String?
+    let closeAvgPx: String?
+    let openMaxPos: String?
+    let closeTotalPos: String?
+    let realizedPnl: String?
+    let pnl: String?
+    let pnlRatio: String?
+    let fee: String?
+    let fundingFee: String?
+    let type: String?
+    let cTime: String?
+    let uTime: String?
 }
