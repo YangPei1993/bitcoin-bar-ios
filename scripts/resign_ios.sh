@@ -55,13 +55,15 @@ fi
 IOS_DEVICE_UDID="${IOS_DEVICE_UDID:-}"
 IOS_DEVELOPMENT_TEAM="${IOS_DEVELOPMENT_TEAM:-}"
 BUNDLE_ID="${BUNDLE_ID:-com.paul.bitcoin-bar-ios}"
+IOS_SCHEME="${IOS_SCHEME:-BitcoinBarIOS-Pro}"
+IOS_CONFIGURATION="${IOS_CONFIGURATION:-DebugPro}"
 
 if [[ -z "$IOS_DEVICE_UDID" || -z "$IOS_DEVELOPMENT_TEAM" ]]; then
   log "错误：缺少 IOS_DEVICE_UDID 或 IOS_DEVELOPMENT_TEAM，请检查 $CONFIG_FILE"
   exit 1
 fi
 
-APP_BUNDLE="${PROJECT_DIR}/build/DerivedData/Build/Products/Debug-iphoneos/BitcoinBarIOS.app"
+APP_BUNDLE="${PROJECT_DIR}/build/DerivedData/Build/Products/${IOS_CONFIGURATION}-iphoneos/BitcoinBarIOS.app"
 EMBEDDED_PROFILE="${APP_BUNDLE}/embedded.mobileprovision"
 
 # 解析本地最近一次成功安装的描述文件剩余小时数
@@ -109,23 +111,23 @@ if ! xcrun devicectl list devices 2>/dev/null | grep -q "${IOS_DEVICE_UDID}.*ava
   exit 0
 fi
 
-log "检测到目标 iPhone 在线，开始清理旧描述文件缓存并重新签名构建..."
+log "检测到目标 iPhone 在线，开始清理旧描述文件缓存并重新签名构建（scheme=${IOS_SCHEME}, config=${IOS_CONFIGURATION}）..."
 
 for dir in \
   "${HOME}/Library/Developer/Xcode/UserData/Provisioning Profiles" \
   "${HOME}/Library/MobileDevice/Provisioning Profiles"; do
   if [[ -d "$dir" ]]; then
-    grep -rl "$BUNDLE_ID" "$dir" 2>/dev/null | while IFS= read -r f; do
-      rm -f "$f"
-    done
+    while IFS= read -r f; do
+      [[ -n "$f" ]] && rm -f "$f"
+    done < <(grep -rl "$BUNDLE_ID" "$dir" 2>/dev/null || true)
   fi
 done
 
 cd "$PROJECT_DIR"
 if ! xcodebuild \
   -project BitcoinBarIOS.xcodeproj \
-  -scheme BitcoinBarIOS \
-  -configuration Debug \
+  -scheme "$IOS_SCHEME" \
+  -configuration "$IOS_CONFIGURATION" \
   -destination "id=${IOS_DEVICE_UDID}" \
   -derivedDataPath build/DerivedData \
   DEVELOPMENT_TEAM="$IOS_DEVELOPMENT_TEAM" \
