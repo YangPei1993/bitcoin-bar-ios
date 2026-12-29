@@ -70,21 +70,23 @@ struct SettingsView: View {
                     }
                 }
 
-                NavigationLink {
-                    Form {
-                        Section {
-                            TradingSecuritySettingsContent(tradingStore: tradingStore)
+                if AppDistributionMode.isAppStoreReadOnly == false {
+                    NavigationLink {
+                        Form {
+                            Section {
+                                TradingSecuritySettingsContent(tradingStore: tradingStore)
+                            }
                         }
-                    }
-                    .navigationTitle("OKX 交易与安全")
-                    .navigationBarTitleDisplayMode(.inline)
-                } label: {
-                    HStack {
-                        Label("OKX 交易与安全", systemImage: "lock.shield")
-                        Spacer()
-                        Text(tradingModeBadgeText)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(tradingStore.config.tradingEnabled ? (tradingStore.config.preferSimulatedOnly ? .orange : MarketColors.green) : .secondary)
+                        .navigationTitle("OKX 交易与安全")
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        HStack {
+                            Label("OKX 交易与安全", systemImage: "lock.shield")
+                            Spacer()
+                            Text(tradingModeBadgeText)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(tradingStore.config.tradingEnabled ? (tradingStore.config.preferSimulatedOnly ? .orange : MarketColors.green) : .secondary)
+                        }
                     }
                 }
 
@@ -125,12 +127,39 @@ struct SettingsView: View {
                         .controlSize(.mini)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("bitcoin-bar for iOS")
+                if let privacyURL = URL(string: "https://yangpei1993.github.io/bitcoin-bar-ios/privacy-policy.html") {
+                    Link(destination: privacyURL) {
+                        HStack {
+                            Label("隐私政策（Privacy Policy）", systemImage: "hand.raised.fill")
+                            Spacer()
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+
+                if let supportURL = URL(string: "https://github.com/YangPei1993/bitcoin-bar-ios/issues") {
+                    Link(destination: supportURL) {
+                        HStack {
+                            Label("技术支持与问题反馈", systemImage: "questionmark.circle")
+                            Spacer()
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Bitcoin Bar for iOS · v1.0.0")
                         .font(.subheadline.weight(.semibold))
-                    Text("开源、零后端服务器。所有交易所只读密钥、AI Key 与推送 Webhook 仅加密保存在本机 iOS 钥匙串中。")
+                    Text("开源、零后端服务器。所有交易所只读 API 密钥、AI Key 与推送 Webhook 均仅加密保存在本机 iOS 钥匙串中，不上传至任何第三方服务器。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Text("免责声明：本应用仅提供公开市场行情展示、灵动岛实时盯盘、价格与风险预警以及个人只读资产统计，不提供任何加密货币买卖、撮合、资金托管或投资建议服务。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                 }
             }
         }

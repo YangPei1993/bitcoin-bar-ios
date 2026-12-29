@@ -1735,27 +1735,29 @@ struct AssetPositionAndOrdersCard: View {
 
                         Spacer()
 
-                        Button("改价") {
-                            amendingOrder = order
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
+                        if AppDistributionMode.isAppStoreReadOnly == false {
+                            Button("改价") {
+                                amendingOrder = order
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
 
-                        Button("撤单") {
-                            Task {
-                                do {
-                                    try await tradingStore.cancelOrder(order)
-                                    onShowToast("已撤销挂单")
-                                } catch {
-                                    onShowToast(error.localizedDescription)
+                            Button("撤单") {
+                                Task {
+                                    do {
+                                        try await tradingStore.cancelOrder(order)
+                                        onShowToast("已撤销挂单")
+                                    } catch {
+                                        onShowToast(error.localizedDescription)
+                                    }
                                 }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(MarketColors.red)
+                            .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .tint(MarketColors.red)
-                        .disabled(tradingStore.config.tradingEnabled == false || tradingStore.isSubmitting)
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 7)

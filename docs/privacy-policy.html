@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy · 隐私政策 — Bitcoin Bar for iOS</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+      line-height: 1.7;
+      color: #1f2937;
+      background: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e5e7eb; background: #0b0e11; }
+      .card { background: #141921; border-color: #26303f; }
+      a { color: #f59e0b; }
+    }
+    h1 { font-size: 26px; margin-bottom: 4px; }
+    h2 { font-size: 18px; margin-top: 28px; color: #f59e0b; }
+    .meta { color: #6b7280; font-size: 13px; margin-bottom: 24px; }
+    .card {
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin: 16px 0;
+      background: #f9fafb;
+    }
+    ul { padding-left: 20px; }
+    hr { border: none; border-top: 1px solid #374151; opacity: 0.25; margin: 36px 0; }
+  </style>
+</head>
+<body>
+  <h1>Bitcoin Bar for iOS — Privacy Policy / 隐私政策</h1>
+  <div class="meta">Effective Date / 生效日期：2026-12-29 · Developer / 开发者：YangPei1993</div>
+
+  <div class="card">
+    <strong>核心承诺 / Core Commitment：</strong>
+    Bitcoin Bar 是一款纯客户端、零后端服务器的开源工具应用。<strong>我们不收集、不存储、不出售、也不向任何第三方共享您的个人身份信息、资产数据或 API 凭据。</strong>
+    <br />
+    Bitcoin Bar is an open-source, serverless client application. <strong>We do not collect, store, sell, or share any personal information, financial portfolio data, or API credentials on any developer server.</strong>
+  </div>
+
+  <h2>一、中文隐私政策</h2>
+  <ul>
+    <li><strong>1. 数据收集情况（零收集）</strong>：本应用无需注册登录，不集成任何广告 SDK 或第三方用户行为统计 SDK，开发者不会在任何远程服务器收集您的设备标识符、位置、联系人或使用记录。</li>
+    <li><strong>2. 本机加密存储</strong>：如果您自愿配置了第三方交易所的<strong>只读（Read-Only）API Key</strong>、自定义推送通道（如 Bark / Webhook）或 AI 模型 API Key，所有敏感凭据仅通过 <strong>iOS 系统钥匙串（Keychain）</strong> 加密保存在您的本机设备上；应用偏好设置（如自选币种、主题与预警规则）保存在本机 <code>UserDefaults</code> 中。卸载应用即可清除本机数据。</li>
+    <li><strong>3. 网络直连说明</strong>：本应用直接从您的设备向公开行情接口（如 OKX / Gate 公共行情接口）及您主动配置的只读交易所接口、AI 接口或通知通道发起 HTTPS/WSS 请求，不经过开发者中转服务器。</li>
+    <li><strong>4. 免责声明与非交易性质</strong>：App Store 版 Bitcoin Bar 仅提供公开加密市场行情图表、灵动岛实时展示、价格与波动预警以及个人只读资产统计，<strong>不提供任何加密货币买卖、撮合、资金托管或投资建议服务</strong>。</li>
+    <li><strong>5. 联系方式</strong>：如对隐私政策有任何疑问，请通过 GitHub 仓库提交 Issue：<a href="https://github.com/YangPei1993/bitcoin-bar-ios/issues">https://github.com/YangPei1993/bitcoin-bar-ios/issues</a>。</li>
+  </ul>
+
+  <hr />
+
+  <h2>II. English Privacy Policy</h2>
+  <ul>
+    <li><strong>1. No Data Collection</strong>: Bitcoin Bar requires no account registration and includes no advertising networks, analytics trackers, or third-party telemetry SDKs. The developer operates no backend servers and collects zero personal or financial data.</li>
+    <li><strong>2. On-Device Storage Only</strong>: Any optional credentials you enter (such as read-only exchange API keys, AI provider API keys, or notification webhooks) are stored exclusively on your device using the encrypted <strong>iOS Keychain</strong>. Non-sensitive preferences (watchlist, appearance, alert thresholds) are stored locally in <code>UserDefaults</code>. Deleting the app removes local application data.</li>
+    <li><strong>3. Direct Network Connections</strong>: All network requests go directly from your iPhone to public market data endpoints or the third-party endpoints you explicitly configure, without passing through any intermediary server operated by the developer.</li>
+    <li><strong>4. Read-Only &amp; Non-Advisory Notice</strong>: The App Store edition of Bitcoin Bar is strictly a market data chart, Dynamic Island ticker, price alert, and read-only portfolio tracking utility. It does <strong>not</strong> execute, broker, or custody cryptocurrency trades and does not provide financial advice.</li>
+    <li><strong>5. Contact &amp; Support</strong>: For privacy inquiries or support requests, please open an issue at <a href="https://github.com/YangPei1993/bitcoin-bar-ios/issues">https://github.com/YangPei1993/bitcoin-bar-ios/issues</a>.</li>
+  </ul>
+</body>
+</html>

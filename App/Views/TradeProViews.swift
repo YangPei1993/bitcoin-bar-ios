@@ -88,7 +88,7 @@ struct ContractMarketDepthCard: View {
                             Text("买盘 \(Int((book.bidDominance * 100).rounded()))%")
                                 .foregroundStyle(settings.upColor)
                             Spacer()
-                            Text("点击档位价直接限价下单")
+                            Text(AppDistributionMode.isAppStoreReadOnly ? "点击档位价复制价格" : "点击档位价直接限价下单")
                                 .foregroundStyle(.tertiary)
                             Spacer()
                             Text("卖盘 \(Int(((1 - book.bidDominance) * 100).rounded()))%")

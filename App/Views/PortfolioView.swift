@@ -8,6 +8,13 @@ private enum PortfolioSubTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    static var visibleTabs: [PortfolioSubTab] {
+        if AppDistributionMode.isAppStoreReadOnly {
+            return [.positions, .history, .balances]
+        }
+        return allCases
+    }
+
     var label: String {
         switch self {
         case .positions: return "仓位"
@@ -373,7 +380,7 @@ struct PortfolioView: View {
     private var subTabHeader: some View {
         HStack {
             Picker("", selection: $subTab) {
-                ForEach(PortfolioSubTab.allCases) { tab in
+                ForEach(PortfolioSubTab.visibleTabs) { tab in
                     let count: Int = switch tab {
                     case .positions: portfolio.positions(accountID: selectedAccountID).count
                     case .orders: tradingStore.pendingOrders(accountID: selectedAccountID).count + tradingStore.algoOrders(accountID: selectedAccountID).count

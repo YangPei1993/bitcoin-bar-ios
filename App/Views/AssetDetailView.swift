@@ -109,7 +109,9 @@ struct AssetDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 priceOverviewCard
-                quickTradeBar
+                if AppDistributionMode.isAppStoreReadOnly == false {
+                    quickTradeBar
+                }
                 AssetPositionAndOrdersCard(
                     asset: asset,
                     tradingStore: tradingStore,
@@ -127,7 +129,12 @@ struct AssetDetailView: View {
                     tradingStore: tradingStore,
                     settings: settings,
                     onTapOrderBookPrice: { price, side in
-                        quickOrderLaunch = QuickOrderLaunch(side: side, orderType: .limit, limitPrice: price)
+                        if AppDistributionMode.isAppStoreReadOnly {
+                            UIPasteboard.general.string = MarketFormatter.price(price)
+                            onShowToast("已复制盘口价 \(MarketFormatter.price(price))")
+                        } else {
+                            quickOrderLaunch = QuickOrderLaunch(side: side, orderType: .limit, limitPrice: price)
+                        }
                     }
                 )
                 quickAlertCard
@@ -211,7 +218,7 @@ struct AssetDetailView: View {
                         let added = settings.toggleLiveActivityAsset(asset)
                         onShowToast(added ? "已加入灵动岛观测" : "已从灵动岛移除")
                     }
-                    if let url = asset.okxTradeURL {
+                    if AppDistributionMode.isAppStoreReadOnly == false, let url = asset.okxTradeURL {
                         Button("在 Safari 打开 OKX") {
                             UIApplication.shared.open(url)
                         }

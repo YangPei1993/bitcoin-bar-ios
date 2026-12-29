@@ -2,6 +2,19 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 
+// MARK: - 分发模式开关（App Store 合规只读版 vs 本地完整交易版）
+
+nonisolated enum AppDistributionMode {
+    /// 当启用编译宏 APPSTORE_READONLY 时，强制锁定为纯只读看盘与组合分析版，隐藏一切下单/平仓/撤单交易入口。
+    static var isAppStoreReadOnly: Bool {
+        #if APPSTORE_READONLY
+        return true
+        #else
+        return false
+        #endif
+    }
+}
+
 // MARK: - 交易安全配置与生物识别
 
 nonisolated struct TradingSecurityConfig: Equatable, Codable, Sendable {
@@ -1428,6 +1441,10 @@ final class OKXTradingStore {
 
     var config: TradingSecurityConfig {
         didSet {
+            if AppDistributionMode.isAppStoreReadOnly && config.tradingEnabled {
+                config.tradingEnabled = false
+                return
+            }
             if let data = try? JSONEncoder().encode(config) {
                 UserDefaults.standard.set(data, forKey: Keys.config)
             }
@@ -1453,7 +1470,10 @@ final class OKXTradingStore {
         self.portfolio = portfolio
         self.service = service
         if let data = UserDefaults.standard.data(forKey: Keys.config),
-           let decoded = try? JSONDecoder().decode(TradingSecurityConfig.self, from: data) {
+           var decoded = try? JSONDecoder().decode(TradingSecurityConfig.self, from: data) {
+            if AppDistributionMode.isAppStoreReadOnly {
+                decoded.tradingEnabled = false
+            }
             self.config = decoded
         } else {
             self.config = TradingSecurityConfig()

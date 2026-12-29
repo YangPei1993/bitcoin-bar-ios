@@ -6,6 +6,12 @@ options:
   xcodeVersion: "16.0"
   createIntermediateGroups: true
 
+configs:
+  Debug: debug
+  Release: release
+  DebugPro: debug
+  ReleasePro: release
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -15,7 +21,19 @@ settings:
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     SUPPORTS_MACCATALYST: NO
-    TARGETED_DEVICE_FAMILY: "1,2"
+    # 仅支持 iPhone，避免 iPad 布局审核驳回与额外 iPad 截图负担
+    TARGETED_DEVICE_FAMILY: "1"
+  configs:
+    # App Store 上架合规版（只读看盘、灵动岛、资产监控、预警推送、AI 解读，不含交易执行）
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG APPSTORE_READONLY"
+    Release:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APPSTORE_READONLY"
+    # 本地自签 / Ad-Hoc 完整交易版（完整保留 OKX 交易引擎与安全护栏）
+    DebugPro:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
+    ReleasePro:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited)"
 
 targets:
   BitcoinBarIOS:
@@ -27,7 +45,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: bitcoin-bar
+        CFBundleDisplayName: Bitcoin Bar
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         UILaunchScreen:
@@ -37,17 +55,13 @@ targets:
         UIBackgroundModes:
           - fetch
         ITSAppUsesNonExemptEncryption: false
-        NSFaceIDUsageDescription: 用于在执行 OKX 下单、平仓、止盈止损及撤单前验证您的身份，防止误操作。
+        NSFaceIDUsageDescription: 用于保护您本机钥匙串中保存的只读 API 凭据与隐私配置安全。
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.paul.bitcoin-bar-ios
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     dependencies:
@@ -63,12 +77,13 @@ targets:
     info:
       path: LiveActivityExtension/Info.plist
       properties:
-        CFBundleDisplayName: bitcoin-bar 灵动岛
+        CFBundleDisplayName: Bitcoin Bar 灵动岛
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.paul.bitcoin-bar-ios.live-activity
+        TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: YES
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
@@ -76,6 +91,7 @@ targets:
           - "@executable_path/../../Frameworks"
 
 schemes:
+  # 默认 Scheme：App Store 合规只读版（直接运行、截图与 Product -> Archive 提审均使用此方案）
   BitcoinBarIOS:
     build:
       targets:
@@ -85,3 +101,14 @@ schemes:
       config: Debug
     archive:
       config: Release
+
+  # 完整交易自用版 Scheme（保留全部 OKX 交易功能，供本地 / Ad-Hoc 自用）
+  BitcoinBarIOS-Pro:
+    build:
+      targets:
+        BitcoinBarIOS: all
+        BitcoinBarLiveActivity: all
+    run:
+      config: DebugPro
+    archive:
+      config: ReleasePro
