@@ -1,5 +1,6 @@
 import Charts
 import SwiftUI
+import UIKit
 
 // MARK: - 图表样式
 
@@ -113,6 +114,9 @@ struct InteractiveMarketChart: View {
     @State private var visibleCount = 52
     @State private var trailingOffset = 0
     @State private var magnifyStartCount = 52
+    @State private var pinchAnchorOffset = 0
+    @State private var dragAnchorOffset = 0
+    @State private var isLongPressDragging = false
     @State private var selectedPoint: KlinePoint?
 
     var body: some View {
@@ -131,21 +135,8 @@ struct InteractiveMarketChart: View {
                     mainPriceChart
                     subIndicatorHeaderBar
                     activeSubChart
-                    if maxTrailingOffset > 0 {
-                        historyScrubberBar
-                    }
+                    gestureHintFooter
                 }
-                .simultaneousGesture(
-                    MagnificationGesture()
-                        .onChanged { scale in
-                            guard scale > 0 else { return }
-                            let next = Int((Double(magnifyStartCount) / Double(scale)).rounded())
-                            visibleCount = min(max(next, 20), min(max(klines.count, 20), 160))
-                        }
-                        .onEnded { _ in
-                            magnifyStartCount = visibleCount
-                        }
-                )
             }
         }
         .onChange(of: interval) { _, _ in
@@ -153,6 +144,7 @@ struct InteractiveMarketChart: View {
             visibleCount = 52
             magnifyStartCount = 52
             trailingOffset = 0
+            isLongPressDragging = false
         }
     }
 
@@ -280,36 +272,28 @@ struct InteractiveMarketChart: View {
         .buttonStyle(.plain)
     }
 
-    /// 历史 K 线左右平移回看条（避免与 ScrollView 竖向滚动和手指十字查价手势冲突）
-    private var historyScrubberBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                trailingOffset = min(maxTrailingOffset, trailingOffset + max(visibleCount / 4, 5))
-            } label: {
-                Image(systemName: "chevron.left.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    /// 手势交互提示与长按拖动状态反馈条
+    private var gestureHintFooter: some View {
+        HStack(spacing: 6) {
+            if isLongPressDragging {
+                Image(systemName: "hand.draw.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                Text("正在拖动浏览历史 K 线（左右滑动，松手退出）")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+            } else {
+                Text("双指缩放 · 单指长按或左右拖动看历史 · 轻点查价")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
             }
-            .buttonStyle(.plain)
-
-            Slider(
-                value: Binding(
-                    get: { Double(maxTrailingOffset - trailingOffset) },
-                    set: { trailingOffset = max(0, min(maxTrailingOffset, maxTrailingOffset - Int($0.rounded()))) }
-                ),
-                in: 0...Double(max(maxTrailingOffset, 1))
-            )
-            .tint(.accentColor)
-
-            Button {
-                trailingOffset = max(0, trailingOffset - max(visibleCount / 4, 5))
-            } label: {
-                Image(systemName: "chevron.right.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(trailingOffset > 0 ? Color.accentColor : Color.secondary.opacity(0.4))
+            Spacer()
+            if trailingOffset > 0 {
+                Text("回看 -\(trailingOffset) 根")
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.accentColor)
             }
-            .buttonStyle(.plain)
-            .disabled(trailingOffset == 0)
         }
         .padding(.top, 2)
     }
@@ -513,28 +497,59 @@ struct InteractiveMarketChart: View {
                 }
             }
         }
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                Rectangle()
-                    .fill(.clear)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let originX = geometry[plotFrame].origin.x
-                                let xInPlot = value.location.x - originX
-                                if let date: Date = proxy.value(atX: xInPlot) {
-                                    selectedPoint = nearestPoint(to: date, in: series)
-                                }
-                            }
-                            .onEnded { _ in
-                                selectedPoint = nil
-                            }
-                    )
-            }
+        .overlay {
+            ChartTouchGestureOverlay(
+                trailingAxisReservedWidth: Self.yAxisLabelWidth + 10,
+                onPinchBegan: {
+                    selectedPoint = nil
+                    magnifyStartCount = visibleCount
+                    pinchAnchorOffset = trailingOffset
+                },
+                onPinchChanged: { scale, anchorFraction in
+                    guard scale > 0, klines.isEmpty == false else { return }
+                    let maxAllowed = min(max(klines.count, 16), 160)
+                    let nextCount = min(max(Int((Double(magnifyStartCount) / Double(scale)).rounded()), 16), maxAllowed)
+                    let deltaCount = nextCount - magnifyStartCount
+                    // 以双指中心为锚点平滑缩放，避免视野突然跳动
+                    let rightWeight = max(0.0, min(1.0, 1.0 - Double(anchorFraction)))
+                    let nextMaxOffset = max(klines.count - nextCount, 0)
+                    let adjustedOffset = pinchAnchorOffset - Int((Double(deltaCount) * rightWeight).rounded())
+                    visibleCount = nextCount
+                    trailingOffset = min(max(adjustedOffset, 0), nextMaxOffset)
+                },
+                onPinchEnded: {
+                    magnifyStartCount = visibleCount
+                },
+                onDragBegan: { isLongPress in
+                    selectedPoint = nil
+                    dragAnchorOffset = trailingOffset
+                    if isLongPress {
+                        isLongPressDragging = true
+                    }
+                },
+                onDragChanged: { deltaX, plotWidth in
+                    guard plotWidth > 1, visibleCount > 0 else { return }
+                    let slotWidth = max(plotWidth / CGFloat(visibleCount), 2.5)
+                    let deltaBars = Int((deltaX / slotWidth).rounded())
+                    // 手指向右拖（deltaX > 0）拉出更早历史 K 线；向左拖回到较新 K 线
+                    trailingOffset = min(max(dragAnchorOffset + deltaBars, 0), maxTrailingOffset)
+                },
+                onDragEnded: {
+                    isLongPressDragging = false
+                },
+                onTapAtFraction: { fraction in
+                    guard series.isEmpty == false else { return }
+                    let idx = min(max(Int((Double(fraction) * Double(series.count - 1)).rounded()), 0), series.count - 1)
+                    let tapped = series[idx]
+                    if selectedPoint?.id == tapped.id {
+                        selectedPoint = nil
+                    } else {
+                        selectedPoint = tapped
+                    }
+                }
+            )
         }
-        .frame(height: 210)
+        .frame(height: 235)
     }
 
     private var subIndicatorHeaderBar: some View {
@@ -1062,5 +1077,174 @@ struct InteractiveMarketChart: View {
 
     private func nearestPoint(to date: Date, in points: [KlinePoint]) -> KlinePoint? {
         points.min { abs($0.openTime.timeIntervalSince(date)) < abs($1.openTime.timeIntervalSince(date)) }
+    }
+}
+
+// MARK: - 原生 UIKit K 线手势覆盖层（双指捏合缩放 + 单指长按锁滚动拖动 + 单指水平拖动 + 轻点查价）
+
+private struct ChartTouchGestureOverlay: UIViewRepresentable {
+    let trailingAxisReservedWidth: CGFloat
+    let onPinchBegan: () -> Void
+    let onPinchChanged: (CGFloat, CGFloat) -> Void
+    let onPinchEnded: () -> Void
+    let onDragBegan: (Bool) -> Void
+    let onDragChanged: (CGFloat, CGFloat) -> Void
+    let onDragEnded: () -> Void
+    let onTapAtFraction: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+
+        // 1. 双指捏合缩放
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        pinch.delegate = context.coordinator
+        pinch.cancelsTouchesInView = false
+
+        // 2. 单指长按拖动（0.22s 轻震动反馈并锁死外层 ScrollView，平滑拖动看历史）
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.22
+        longPress.allowableMovement = 14
+        longPress.numberOfTouchesRequired = 1
+        longPress.delegate = context.coordinator
+
+        // 3. 单指直接水平滑动（仅在水平速度显著大于竖向速度时接管，竖滑放行给外层 ScrollView）
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+
+        // 4. 单指轻点定位十字光标查价
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.numberOfTouchesRequired = 1
+        tap.delegate = context.coordinator
+
+        view.addGestureRecognizer(pinch)
+        view.addGestureRecognizer(longPress)
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(tap)
+
+        context.coordinator.pinchRecognizer = pinch
+        context.coordinator.longPressRecognizer = longPress
+        context.coordinator.panRecognizer = pan
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: ChartTouchGestureOverlay
+        weak var pinchRecognizer: UIPinchGestureRecognizer?
+        weak var longPressRecognizer: UILongPressGestureRecognizer?
+        weak var panRecognizer: UIPanGestureRecognizer?
+
+        private var longPressStartX: CGFloat = 0
+        private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+        init(parent: ChartTouchGestureOverlay) {
+            self.parent = parent
+        }
+
+        private func plotWidth(in view: UIView?) -> CGFloat {
+            max((view?.bounds.width ?? 280) - parent.trailingAxisReservedWidth, 80)
+        }
+
+        @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let pWidth = plotWidth(in: view)
+            let centerX = recognizer.location(in: view).x
+            let anchorFraction = min(max(centerX / pWidth, 0), 1)
+
+            switch recognizer.state {
+            case .began:
+                parent.onPinchBegan()
+            case .changed:
+                parent.onPinchChanged(recognizer.scale, anchorFraction)
+            case .ended, .cancelled, .failed:
+                parent.onPinchEnded()
+            default:
+                break
+            }
+        }
+
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let locX = recognizer.location(in: view).x
+            let pWidth = plotWidth(in: view)
+
+            switch recognizer.state {
+            case .began:
+                haptic.prepare()
+                haptic.impactOccurred()
+                longPressStartX = locX
+                parent.onDragBegan(true)
+            case .changed:
+                parent.onDragChanged(locX - longPressStartX, pWidth)
+            case .ended, .cancelled, .failed:
+                parent.onDragEnded()
+            default:
+                break
+            }
+        }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let pWidth = plotWidth(in: view)
+
+            switch recognizer.state {
+            case .began:
+                parent.onDragBegan(false)
+            case .changed:
+                let tx = recognizer.translation(in: view).x
+                parent.onDragChanged(tx, pWidth)
+            case .ended, .cancelled, .failed:
+                parent.onDragEnded()
+            default:
+                break
+            }
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let pWidth = plotWidth(in: view)
+            let x = recognizer.location(in: view).x
+            guard x >= 0, x <= pWidth else { return }
+            parent.onTapAtFraction(min(max(x / pWidth, 0), 1))
+        }
+
+        // MARK: UIGestureRecognizerDelegate
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === panRecognizer, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                // 如果正在长按拖动或双指缩放，不让普通 pan 抢占
+                if let lp = longPressRecognizer, lp.state == .began || lp.state == .changed {
+                    return false
+                }
+                if let pinch = pinchRecognizer, pinch.state == .began || pinch.state == .changed {
+                    return false
+                }
+                let vel = pan.velocity(in: pan.view)
+                // 仅在水平滑动分量显著大于竖直滑动时接管，确保外层 ScrollView 竖滑 100% 顺畅
+                return abs(vel.x) > abs(vel.y) * 1.15
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // 双指缩放、单指长按拖动和水平滑动激活时，锁定外层 ScrollView 避免画面抖动
+            if gestureRecognizer === longPressRecognizer || gestureRecognizer === pinchRecognizer || gestureRecognizer === panRecognizer {
+                return false
+            }
+            return false
+        }
     }
 }
