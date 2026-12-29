@@ -39,7 +39,44 @@ final class AppContainer {
         bindCallbacks()
         registerLiveActivityRefreshBridge()
         hub.start()
+        #if DEBUG
+        applyDebugScreenshotArgumentsIfNeeded()
+        #endif
     }
+
+    #if DEBUG
+    private func applyDebugScreenshotArgumentsIfNeeded() {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-screenshotDark") {
+            settings.appearance = .dark
+        }
+        guard let idx = args.firstIndex(of: "-screenshotScreen"), idx + 1 < args.count else { return }
+        switch args[idx + 1] {
+        case "market":
+            selectedTab = 0
+            marketPath = []
+        case "kline":
+            selectedTab = 0
+            let btc = watchlist.favoriteAssets.first(where: { $0.symbol == "BTC" })
+                ?? tickerStore.featuredSpotAssets.first
+                ?? CryptoAsset(id: "BTC-USDT", symbol: "BTC", name: "Bitcoin", instrumentKind: .spot)
+            marketPath = [btc]
+        case "kline_swap":
+            selectedTab = 0
+            let btcSwap = CryptoAsset(id: "BTC-USDT-SWAP", symbol: "BTC", name: "Bitcoin 永续", instrumentKind: .swap)
+            marketPath = [btcSwap]
+        case "portfolio":
+            selectedTab = 1
+            portfolioPath = []
+        case "risk":
+            selectedTab = 2
+        case "settings":
+            selectedTab = 3
+        default:
+            break
+        }
+    }
+    #endif
 
     private func registerLiveActivityRefreshBridge() {
         LiveActivityRefreshBridge.asyncHandler = { [weak self] in
